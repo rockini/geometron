@@ -42,6 +42,7 @@ std::string change_extension(const std::string& path, const std::string& new_ext
 std::string extension_lower(const std::string& path);
 
 bool file_exists(const std::string& path);
+bool directory_exists(const std::string& path);   // percorso UTF-8
 
 // Cerca un file "fratello" con estensione ext, provando minuscolo e maiuscolo.
 std::string find_sibling(const std::string& path, const std::string& ext);

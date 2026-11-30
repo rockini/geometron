@@ -15,9 +15,6 @@
     </Filter>
   </ItemGroup>
   <ItemGroup>
-    <ClCompile Include="..\src\core\args.cpp">
-      <Filter>core</Filter>
-    </ClCompile>
     <ClCompile Include="..\src\core\command.cpp">
       <Filter>core</Filter>
     </ClCompile>
@@ -30,7 +27,16 @@
     <ClCompile Include="..\src\io\shp_file.cpp">
       <Filter>io</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\io\attribute_table.cpp">
+      <Filter>io</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\io\dbf_file.cpp">
+      <Filter>io</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\io\datasource.cpp">
+      <Filter>io</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\io\filegdb_layer.cpp">
       <Filter>io</Filter>
     </ClCompile>
     <ClCompile Include="..\src\io\shapefile_layer.cpp">
@@ -53,9 +59,6 @@
     </ClCompile>
   </ItemGroup>
   <ItemGroup>
-    <ClInclude Include="..\src\core\args.h">
-      <Filter>core</Filter>
-    </ClInclude>
     <ClInclude Include="..\src\core\command.h">
       <Filter>core</Filter>
     </ClInclude>
@@ -74,7 +77,13 @@
     <ClInclude Include="..\src\io\shp_file.h">
       <Filter>io</Filter>
     </ClInclude>
+    <ClInclude Include="..\src\io\attribute_table.h">
+      <Filter>io</Filter>
+    </ClInclude>
     <ClInclude Include="..\src\io\dbf_file.h">
+      <Filter>io</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\io\datasource.h">
       <Filter>io</Filter>
     </ClInclude>
     <ClInclude Include="..\src\io\shapefile_layer.h">

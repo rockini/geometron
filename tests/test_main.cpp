@@ -4,8 +4,11 @@
 //   geometron_tests --write-samples DIR  genera i dati di esempio in DIR
 
 #include "algo/line_snapper.h"
+#include "commands/common.h"
+#include "commands/info_command.h"
 #include "commands/snap_command.h"
 #include "core/geos_context.h"
+#include "io/datasource.h"
 #include "io/dbf_file.h"
 #include "io/file_util.h"
 #include "io/shapefile_layer.h"
@@ -14,6 +17,7 @@
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
+#include <filesystem>
 #include <functional>
 #include <string>
 #include <vector>
@@ -35,6 +39,12 @@ static std::string tmp_dir() {
 #else
     return t ? std::string(t) + "/" : std::string("/tmp/");
 #endif
+}
+
+static io::FieldDef fdef(const char* name, io::FieldType t, int width = 0, int prec = 0) {
+    io::FieldDef f;
+    f.name = name; f.type = t; f.width = width; f.precision = prec;
+    return f;
 }
 
 static GEOSGeometry* wkt(GeosContext& ctx, const char* text) {
@@ -104,37 +114,53 @@ static void test_args_and_paths() {
 }
 
 static void test_dbf_roundtrip() {
-    io::DbfTable t;
-    t.add_field("Name", 'C', 12);
-    t.add_field("VALUE", 'N', 10, 3);
-    t.add_field("COUNT", 'N', 5);
-    t.add_field("OK", 'L', 1);
+    io::AttributeTable t;
+    t.add_field(fdef("Name", io::FieldType::String, 12));
+    t.add_field(fdef("VALUE", io::FieldType::Real, 10, 3));
+    t.add_field(fdef("COUNT", io::FieldType::Integer, 5));
+    t.add_field(fdef("OK", io::FieldType::Boolean));
+    t.add_field(fdef("DATA", io::FieldType::Date));
+    t.add_field(fdef("Citta", io::FieldType::String, 20));
     size_t r0 = t.add_row();
-    t.set_string(r0, 0, "Pippo");
-    t.set_double(r0, 1, -12.3456);
-    t.set_int(r0, 2, 42);
-    t.set_bool(r0, 3, true);
+    t.set(r0, 0, io::Value::text("Pippo"));
+    t.set(r0, 1, io::Value::real(-12.3456));
+    t.set(r0, 2, io::Value::integer(42));
+    t.set(r0, 3, io::Value::boolean(true));
+    t.set(r0, 4, io::Value::text("2024-02-29"));
+    t.set(r0, 5, io::Value::text(u8"Forlì €"));
     size_t r1 = t.add_row();
-    t.set_string(r1, 0, "nome troppo lungo per il campo");
-    CHECK(!t.set_int(r1, 2, 1234567));      // non entra in 5 caratteri
-    t.language_driver = 0x57;
+    t.set(r1, 0, io::Value::text("nome troppo lungo per il campo"));
+    t.set(r1, 2, io::Value::integer(1234567));      // non entra in 5 cifre: scritto come "*****"
 
-    const std::string path = tmp_dir() + "geometron_test.dbf";
-    io::write_dbf(path, t);
-    io::DbfTable u = io::read_dbf(path);
-    CHECK(u.fields().size() == 4);
-    CHECK(u.fields()[0].name == "Name");    // maiuscole/minuscole preservate
-    CHECK(u.field_index("name") == 0);
-    CHECK(u.row_count() == 2);
-    CHECK(u.get_string(0, 0) == "Pippo");
-    CHECK(std::fabs(u.get_double(0, 1) - (-12.346)) < 1e-9);
-    CHECK(u.get_raw(0, 1) == "   -12.346");     // allineato a destra
-    CHECK(u.get_int(0, 2) == 42);
-    CHECK(u.get_bool(0, 3));
-    CHECK(u.get_string(1, 0) == "nome troppo");
-    CHECK(u.get_raw(1, 2) == "*****");
-    CHECK(u.language_driver == 0x57);
-    CHECK(u.raw_row(0) == t.raw_row(0));
+    for (io::Codepage cp : { io::Codepage::Utf8, io::Codepage::Windows1252 }) {
+        const std::string path = tmp_dir() + "geometron_test.dbf";
+        io::write_dbf(path, t, cp);
+        io::DbfReadResult rr = io::read_dbf(path, &cp);
+        const io::AttributeTable& u = rr.table;
+        CHECK(u.fields().size() == 6);
+        CHECK(u.fields()[0].name == "Name");    // maiuscole/minuscole preservate
+        CHECK(u.field_index("name") == 0);
+        CHECK(u.row_count() == 2);
+        CHECK(u.get(0, 0).as_text() == "Pippo");
+        CHECK(std::fabs(u.get(0, 1).as_real() - (-12.346)) < 1e-9);
+        CHECK(u.get(0, 2).is_integer() && u.get(0, 2).as_integer() == 42);
+        CHECK(u.get(0, 3).is_boolean() && u.get(0, 3).as_boolean());
+        CHECK(u.get(0, 4).as_text() == "2024-02-29");
+        CHECK(u.get(0, 5).as_text() == u8"Forlì €");
+        CHECK(u.get(1, 0).as_text() == "nome troppo");
+        CHECK(u.get(1, 1).is_null());
+        CHECK(u.get(1, 2).is_null());               // "*****" -> nullo
+        CHECK(u.get(1, 3).is_null());
+        CHECK(rr.codepage == cp);
+    }
+    // Senza .cpg la codifica viene dal byte LDID
+    {
+        const std::string path = tmp_dir() + "geometron_test.dbf";
+        io::write_dbf(path, t, io::Codepage::Windows1252);
+        io::DbfReadResult rr = io::read_dbf(path);
+        CHECK(rr.codepage == io::Codepage::Windows1252);
+        CHECK(rr.table.get(0, 5).as_text() == u8"Forlì €");
+    }
 }
 
 static void test_shp_roundtrip() {
@@ -143,7 +169,7 @@ static void test_shp_roundtrip() {
 
     io::Layer layer(ctx);
     layer.shape_type = io::ShapeType::Polygon;
-    layer.attributes.add_field("ID", 'N', 6);
+    layer.attributes.add_field(fdef("ID", io::FieldType::Integer, 6));
     // Poligono con buco scritto con orientamenti "sbagliati": il writer deve correggerli.
     const char* wkts[] = {
         "POLYGON ((0 0, 10 0, 10 10, 0 10, 0 0), (2 2, 2 4, 4 4, 4 2, 2 2))",
@@ -151,10 +177,10 @@ static void test_shp_roundtrip() {
     };
     for (int i = 0; i < 2; ++i) {
         size_t r = layer.add_feature(wkt(ctx, wkts[i]));
-        layer.attributes.set_int(r, 0, i + 1);
+        layer.attributes.set(r, 0, io::Value::integer(i + 1));
     }
     layer.add_feature(nullptr);                        // geometria nulla
-    layer.prj = "PROJCS[\"test\"]";
+    layer.crs_wkt = "PROJCS[\"test\"]";
     io::save_shapefile(ctx, base, layer);
 
     // Orientamento su disco: esterno orario, buco antiorario
@@ -178,12 +204,12 @@ static void test_shp_roundtrip() {
 
     io::Layer back = io::load_shapefile(ctx, base);
     CHECK(back.size() == 3);
-    CHECK(back.prj == layer.prj);
+    CHECK(back.crs_wkt == layer.crs_wkt);
     for (int i = 0; i < 2; ++i) {
         GEOSGeometry* orig = wkt(ctx, wkts[i]);
         CHECK(GEOSEquals_r(ctx, orig, back.geometry(i)) == 1);
         GEOSGeom_destroy_r(ctx, orig);
-        CHECK(back.attributes.get_int(i, 0) == i + 1);
+        CHECK(back.attributes.get(i, 0).as_integer() == i + 1);
     }
     CHECK(GEOSGeomTypeId_r(ctx, back.geometry(1)) == GEOS_MULTIPOLYGON);
     CHECK(back.geometry(2) == nullptr);
@@ -398,10 +424,10 @@ static void write_samples(const std::string& dir, GeosContext& ctx) {
 #endif
     io::Layer parcels(ctx);
     parcels.shape_type = io::ShapeType::Polygon;
-    parcels.attributes.add_field("ID", 'N', 6);
-    parcels.attributes.add_field("NOME", 'C', 20);
-    parcels.attributes.add_field("AREA_ORIG", 'N', 14, 3);
-    parcels.cpg = "UTF-8";
+    parcels.attributes.add_field(fdef("ID", io::FieldType::Integer, 6));
+    parcels.attributes.add_field(fdef("NOME", io::FieldType::String, 20));
+    parcels.attributes.add_field(fdef("AREA_ORIG", io::FieldType::Real, 14, 3));
+    parcels.codepage = io::Codepage::Utf8;
 
     // Confini "veri": x = 100, 200 (verticali); y = 100 (orizzontale). Griglia 0..300 x 0..200
     auto jitter = [](double v, int k) { return v + 0.35 * std::sin(1.7 * k + v * 0.013); };
@@ -427,11 +453,11 @@ static void write_samples(const std::string& dir, GeosContext& ctx) {
             w += b;
             GEOSGeometry* g = wkt(ctx, w.c_str());
             size_t row = parcels.add_feature(g);
-            parcels.attributes.set_int(row, 0, id);
-            parcels.attributes.set_string(row, 1, "particella " + std::to_string(id));
+            parcels.attributes.set(row, 0, io::Value::integer(id));
+            parcels.attributes.set(row, 1, io::Value::text("particella " + std::to_string(id)));
             double a = 0;
             GEOSArea_r(ctx, g, &a);
-            parcels.attributes.set_double(row, 2, a);
+            parcels.attributes.set(row, 2, io::Value::real(a));
             ++id;
         }
     }
@@ -439,7 +465,7 @@ static void write_samples(const std::string& dir, GeosContext& ctx) {
 
     io::Layer bounds(ctx);
     bounds.shape_type = io::ShapeType::PolyLine;
-    bounds.attributes.add_field("TIPO", 'C', 16);
+    bounds.attributes.add_field(fdef("TIPO", io::FieldType::String, 16));
     const char* lines_wkt[] = {
         "LINESTRING (100 0, 100.05 40, 99.95 80, 100 100, 100.02 150, 100 200)",
         "LINESTRING (200 0, 199.97 60, 200 100, 200.04 130, 199.98 170, 200 200)",
@@ -447,9 +473,8 @@ static void write_samples(const std::string& dir, GeosContext& ctx) {
     };
     for (const char* lw : lines_wkt) {
         size_t row = bounds.add_feature(wkt(ctx, lw));
-        bounds.attributes.set_string(row, 0, "confine");
+        bounds.attributes.set(row, 0, io::Value::text("confine"));
     }
-    bounds.cpg = "UTF-8";
     io::save_shapefile(ctx, dir + sep + "boundaries.shp", bounds);
 }
 
@@ -461,17 +486,28 @@ static void test_snap_command_end_to_end() {
     SnapCommand cmd;
     GlobalOptions g;
     g.quiet = true;
-    int rc = cmd.run({ "--lines", dir + "boundaries.shp", "--polygons", dir + "parcels.shp",
-                       "--tolerance", "1.0", "--output", out }, g);
-    CHECK(rc == 0);
+    g.overwrite = true;
+    ConsoleRunContext rc(g);
+    ParamValues pv = cmd.parse_args({ "--lines", dir + "boundaries.shp", "-p", dir + "parcels.shp",
+                                      "--tolerance", "1,0", "--output", out });
+    CHECK(pv.get("on-invalid") == "keep");              // default applicato
+    CHECK(cmd.execute(pv, rc) == 0);
+
+    // Senza sovrascrittura l'output esistente non viene toccato
+    GlobalOptions g2 = g;
+    g2.overwrite = false;
+    ConsoleRunContext rc2(g2);
+    bool threw = false;
+    try { cmd.execute(pv, rc2); } catch (const std::runtime_error&) { threw = true; }
+    CHECK(threw);
 
     io::Layer res = io::load_shapefile(ctx, out);
     io::Layer orig = io::load_shapefile(ctx, dir + "parcels.shp");
     CHECK(res.size() == 6);
     CHECK(res.attributes.fields().size() == 3);
-    CHECK(res.cpg == "UTF-8");
+    CHECK(res.codepage == io::Codepage::Utf8);
     for (size_t i = 0; i < res.size(); ++i) {
-        CHECK(res.attributes.raw_row(i) == orig.attributes.raw_row(i));
+        CHECK(res.attributes.row(i) == orig.attributes.row(i));
         CHECK(GEOSisValid_r(ctx, res.geometry(i)) == 1);
     }
     // Copertura senza buchi ne' sovrapposizioni: l'unione ha area 300*200
@@ -488,6 +524,142 @@ static void test_snap_command_end_to_end() {
     GEOSGeom_destroy_r(ctx, u);
     GEOSGeom_destroy_r(ctx, gc);
 }
+
+
+static void test_layer_paths_and_params() {
+    io::LayerPath a = io::parse_layer_path("C:\\dati\\catasto.gdb\\particelle");
+    CHECK(a.format == io::LayerFormat::FileGDB);
+    CHECK(a.container == "C:\\dati\\catasto.gdb");
+    CHECK(a.table == "\\particelle");
+    io::LayerPath b = io::parse_layer_path("/dati/Catasto.GDB/fd/particelle/");
+    CHECK(b.format == io::LayerFormat::FileGDB && b.container == "/dati/Catasto.GDB" && b.table == "\\fd\\particelle");
+    io::LayerPath c = io::parse_layer_path("/dati.gdb.old/x/particelle");
+    CHECK(c.format == io::LayerFormat::Shapefile && c.container == "/dati.gdb.old/x/particelle.shp");
+    bool threw = false;
+    try { io::parse_layer_path("a.txt"); } catch (const std::invalid_argument&) { threw = true; }
+    CHECK(threw);
+    threw = false;
+    try { io::parse_layer_path("x/a.gdb"); } catch (const std::invalid_argument&) { threw = true; }
+    CHECK(threw);
+
+    // Parametri generati dalla descrizione del comando
+    CommandRegistry reg;
+    register_builtin_commands(reg);
+    Command* snap = reg.find("snap");
+    CHECK(snap != nullptr);
+    threw = false;
+    try { snap->parse_args({ "-l", "a.shp", "-p", "b.shp", "-o", "c.shp" }); }      // manca la tolleranza
+    catch (const std::invalid_argument&) { threw = true; }
+    CHECK(threw);
+    threw = false;
+    try { snap->parse_args({ "-l", "a.shp", "-p", "b.shp", "-o", "c.shp", "-t", "x" }); }
+    catch (const std::invalid_argument&) { threw = true; }
+    CHECK(threw);
+    threw = false;
+    try { snap->parse_args({ "-l", "a.shp", "-p", "b.shp", "-o", "c.shp", "-t", "1", "--on-invalid", "boh" }); }
+    catch (const std::invalid_argument&) { threw = true; }
+    CHECK(threw);
+    ParamValues v = snap->parse_args({ "-l", "a.shp", "-p", "b.shp", "-o", "c.shp", "--tolerance=0.5", "--on-invalid", "fix" });
+    CHECK(v.get_real("tolerance") == 0.5 && v.get("on-invalid") == "fix");
+    CHECK(snap->help().find("--tolerance DIST") != std::string::npos);
+
+    Command* info = reg.find("info");
+    ParamValues iv = info->parse_args({ "dati.shp", "-c" });        // layer come argomento posizionale
+    CHECK(iv.get("input") == "dati.shp" && iv.get_flag("check-valid"));
+}
+
+#ifdef GEOMETRON_WITH_FILEGDB
+static void remove_tree(const std::string& dir) {
+    std::error_code ec;
+    std::filesystem::remove_all(dir, ec);
+}
+
+static void test_filegdb_roundtrip() {
+    GeosContext ctx;
+    const std::string gdb = tmp_dir() + "geometron_test.gdb";
+    remove_tree(gdb);
+
+    io::Layer layer(ctx);
+    layer.shape_type = io::ShapeType::Polygon;
+    layer.crs_wkt = "PROJCS[\"WGS_1984_UTM_Zone_32N\",GEOGCS[\"GCS_WGS_1984\",DATUM[\"D_WGS_1984\",SPHEROID[\"WGS_1984\",6378137.0,298.257223563]],"
+                    "PRIMEM[\"Greenwich\",0.0],UNIT[\"Degree\",0.0174532925199433]],PROJECTION[\"Transverse_Mercator\"],"
+                    "PARAMETER[\"False_Easting\",500000.0],PARAMETER[\"False_Northing\",0.0],PARAMETER[\"Central_Meridian\",9.0],"
+                    "PARAMETER[\"Scale_Factor\",0.9996],PARAMETER[\"Latitude_Of_Origin\",0.0],UNIT[\"Meter\",1.0]]";
+    layer.attributes.add_field(fdef("ID", io::FieldType::Integer));
+    layer.attributes.add_field(fdef("BIG", io::FieldType::Integer));
+    layer.attributes.add_field(fdef("Nome campo", io::FieldType::String, 10));
+    layer.attributes.add_field(fdef("VAL", io::FieldType::Real));
+    layer.attributes.add_field(fdef("DATA", io::FieldType::Date));
+    layer.attributes.add_field(fdef("OK", io::FieldType::Boolean));
+    const char* wkts[] = {
+        "POLYGON ((500000 0, 500010 0, 500010 10, 500000 10, 500000 0), (500002 2, 500004 2, 500004 4, 500002 4, 500002 2))",
+        "MULTIPOLYGON (((500020 0, 500030 0, 500030 10, 500020 10, 500020 0)), ((500040 0, 500050 0, 500045 5, 500040 0)))",
+    };
+    for (int i = 0; i < 2; ++i) {
+        size_t r = layer.add_feature(wkt(ctx, wkts[i]));
+        layer.attributes.set(r, 0, io::Value::integer(i + 1));
+        layer.attributes.set(r, 1, io::Value::integer(10000000000LL + i));
+        layer.attributes.set(r, 2, io::Value::text(i ? u8"citt\u00e0 \u20ac lunga oltre dieci" : "uno"));
+        layer.attributes.set(r, 3, io::Value::real(1.25 * i));
+        layer.attributes.set(r, 4, io::Value::text("2024-02-29"));
+        layer.attributes.set(r, 5, io::Value::boolean(i == 0));
+    }
+    layer.add_feature(nullptr);
+
+    const std::string path = gdb + "/particelle";
+    CHECK(!io::layer_exists(path));
+    io::save_layer(ctx, path, layer, false);
+    CHECK(io::layer_exists(path));
+    bool threw = false;
+    try { io::save_layer(ctx, path, layer, false); } catch (const std::runtime_error&) { threw = true; }
+    CHECK(threw);
+    io::save_layer(ctx, path, layer, true);            // sovrascrittura
+
+    const auto names = io::list_filegdb_layers(gdb);
+    CHECK(names.size() == 1 && names[0] == "\\particelle");
+
+    io::Layer back = io::load_layer(ctx, path);
+    CHECK(back.size() == 3);
+    CHECK(io::shape_family(back.shape_type) == io::ShapeFamily::Polygon);
+    CHECK(back.grid.valid && back.grid.xy_resolution > 0);
+    CHECK(back.crs_wkt.find("UTM_Zone_32N") != std::string::npos);
+    const auto& f = back.attributes.fields();
+    CHECK(f.size() == 6);
+    CHECK(back.attributes.field_index("Nome_campo") == 2);
+    for (int i = 0; i < 2; ++i) {
+        GEOSGeometry* orig = wkt(ctx, wkts[i]);
+        CHECK(GEOSEquals_r(ctx, orig, back.geometry(i)) == 1);
+        GEOSGeom_destroy_r(ctx, orig);
+        CHECK(back.attributes.get(i, 0).as_integer() == i + 1);
+        CHECK(back.attributes.get(i, 1).as_integer() == 10000000000LL + i);
+        CHECK(back.attributes.get(i, 2).as_text() == (i ? u8"citt\u00e0 \u20ac lunga oltre dieci" : "uno"));
+        CHECK(back.attributes.get(i, 3).as_real() == 1.25 * i);
+        CHECK(back.attributes.get(i, 4).as_text() == "2024-02-29");
+        CHECK(back.attributes.get(i, 5).as_boolean() == (i == 0));
+    }
+    CHECK(back.geometry(2) == nullptr);
+
+    // Riscrittura in un'altra tabella: la griglia letta viene conservata
+    io::save_layer(ctx, gdb + "/copia", back, false);
+    io::Layer back2 = io::load_layer(ctx, gdb + "/copia");
+    CHECK(back2.grid.xy_resolution == back.grid.xy_resolution && back2.grid.false_x == back.grid.false_x);
+
+    // Snap da/verso FileGDB e shapefile mescolati
+    write_samples(tmp_dir(), ctx);
+    io::Layer lines = io::load_layer(ctx, tmp_dir() + "boundaries.shp");
+    io::save_layer(ctx, gdb + "/confini", lines, true);
+    SnapCommand cmd;
+    GlobalOptions g;
+    g.quiet = true;
+    ConsoleRunContext rc(g);
+    ParamValues pv = cmd.parse_args({ "-l", gdb + "/confini", "-p", tmp_dir() + "parcels.shp", "-t", "1", "-o", gdb + "/snapped" });
+    CHECK(cmd.execute(pv, rc) == 0);
+    io::Layer snapped = io::load_layer(ctx, gdb + "/snapped");
+    CHECK(snapped.size() == 6);
+    for (size_t i = 0; i < snapped.size(); ++i) CHECK(GEOSisValid_r(ctx, snapped.geometry(i)) == 1);
+    remove_tree(gdb);
+}
+#endif
 
 int main(int argc, char** argv) {
     if (argc == 3 && std::string(argv[1]) == "--write-samples") {
@@ -509,6 +681,10 @@ int main(int argc, char** argv) {
         { "snap angolo tra due linee e buco", test_snap_two_lines_corner_and_hole },
         { "snap griglia con linee passanti", test_snap_grid_lines_through_corners },
         { "comando snap end-to-end", test_snap_command_end_to_end },
+        { "percorsi layer e parametri comandi", test_layer_paths_and_params },
+#ifdef GEOMETRON_WITH_FILEGDB
+        { "file geodatabase", test_filegdb_roundtrip },
+#endif
     };
     for (const auto& t : tests) {
         const int before = g_failures;

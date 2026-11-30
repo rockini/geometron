@@ -2,9 +2,8 @@
 #include "common.h"
 
 #include "../algo/line_snapper.h"
-#include "../core/args.h"
 #include "../core/geos_context.h"
-#include "../io/shapefile_layer.h"
+#include "../io/datasource.h"
 
 #include <atomic>
 #include <chrono>
@@ -23,17 +22,6 @@ namespace {
 
 enum class InvalidPolicy { Keep, Revert, Fix };
 
-ArgParser snap_parser() {
-    ArgParser p;
-    p.add({ "lines", 'l', true, "FILE.shp", "layer lineare di riferimento (PolyLine)", true });
-    p.add({ "polygons", 'p', true, "FILE.shp", "layer poligonale da modificare (Polygon)", true });
-    p.add({ "output", 'o', true, "FILE.shp", "shapefile di output (attributi dei poligoni preservati)", true });
-    p.add({ "tolerance", 't', true, "DIST", "distanza massima di ricerca, nelle unita' del layer", true });
-    p.add({ "on-invalid", 0, true, "keep|revert|fix",
-            "geometria non valida dopo lo snap: keep (default), revert = originale, fix = GEOSMakeValid" });
-    return p;
-}
-
 InvalidPolicy parse_policy(const std::string& s) {
     if (s.empty() || s == "keep") return InvalidPolicy::Keep;
     if (s == "revert") return InvalidPolicy::Revert;
@@ -51,25 +39,56 @@ struct FeatureResult {
 
 } // namespace
 
-std::string SnapCommand::help() const {
-    return "uso: geometron snap --lines L.shp --polygons P.shp --tolerance T --output OUT.shp [opzioni]\n\n"
-           "Per ogni poligono, i tratti di bordo che distano meno di T da una linea vengono\n"
-           "sostituiti dalla sequenza di vertici della linea: dopo l'operazione il bordo coincide\n"
-           "esattamente con la linea e i suoi vertici sono quelli della linea.\n"
-           "I poligoni sono elaborati in parallelo (OpenMP, un contesto GEOS per thread).\n\n"
-           "opzioni:\n" + snap_parser().options_help() +
-           "\nopzioni globali utili: -j N (numero di thread), -v (dettagli), -q (silenzioso)\n";
+std::string SnapCommand::description() const {
+    return "Per ogni poligono, i tratti di bordo che distano meno della tolleranza da una linea\n"
+           "vengono sostituiti dalla sequenza di vertici della linea: dopo l'operazione il bordo\n"
+           "coincide esattamente con la linea e i suoi vertici sono quelli della linea.\n"
+           "Gli attributi dei poligoni sono preservati. Elaborazione parallela (OpenMP).";
 }
 
-int SnapCommand::run(const std::vector<std::string>& args, const GlobalOptions& global) {
-    const ParsedArgs a = snap_parser().parse(args);
-    if (!a.positionals().empty()) throw std::invalid_argument("argomento inatteso: " + a.positionals()[0]);
-    const std::string lines_path = a.get("lines");
-    const std::string polys_path = a.get("polygons");
-    const std::string out_path = a.get("output");
-    const double tol = a.get_double("tolerance", 0.0);
-    const InvalidPolicy policy = parse_policy(a.get("on-invalid"));
-    if (!(tol > 0)) throw std::invalid_argument("--tolerance deve essere > 0");
+std::vector<ParamSpec> SnapCommand::params() const {
+    std::vector<ParamSpec> p;
+    {
+        ParamSpec s; s.name = "lines"; s.short_name = 'l'; s.kind = ParamKind::InputLayer; s.geom = GeomHint::Line;
+        s.label = "Linee di riferimento"; s.help = "layer lineare di riferimento"; s.required = true;
+        p.push_back(s);
+    }
+    {
+        ParamSpec s; s.name = "polygons"; s.short_name = 'p'; s.kind = ParamKind::InputLayer; s.geom = GeomHint::Polygon;
+        s.label = "Poligoni da modificare"; s.help = "layer poligonale da modificare"; s.required = true;
+        p.push_back(s);
+    }
+    {
+        ParamSpec s; s.name = "tolerance"; s.short_name = 't'; s.kind = ParamKind::Real; s.value_name = "DIST";
+        s.label = "Tolleranza"; s.help = "distanza massima di ricerca, nelle unita' del layer"; s.required = true;
+        p.push_back(s);
+    }
+    {
+        ParamSpec s; s.name = "on-invalid"; s.kind = ParamKind::Choice; s.choices = { "keep", "revert", "fix" };
+        s.default_value = "keep"; s.label = "Geometrie non valide";
+        s.help = "geometria non valida dopo lo snap: keep = mantieni, revert = originale, fix = GEOSMakeValid";
+        p.push_back(s);
+    }
+    {
+        ParamSpec s; s.name = "output"; s.short_name = 'o'; s.kind = ParamKind::OutputLayer; s.geom = GeomHint::Polygon;
+        s.label = "Poligoni in uscita"; s.help = "layer di output (attributi dei poligoni preservati)"; s.required = true;
+        p.push_back(s);
+    }
+    return p;
+}
+
+int SnapCommand::execute(const ParamValues& v, RunContext& rc) {
+    const std::string lines_path = v.get("lines");
+    const std::string polys_path = v.get("polygons");
+    const std::string out_path = v.get("output");
+    const double tol = v.get_real("tolerance");
+    const InvalidPolicy policy = parse_policy(v.get("on-invalid"));
+    if (!(tol > 0)) throw std::invalid_argument("la tolleranza deve essere > 0");
+    const GlobalOptions& global = rc.options;
+
+    // Controllo anticipato: evita di elaborare tutto per poi fallire in scrittura.
+    if (!global.overwrite && io::layer_exists(out_path))
+        throw std::runtime_error("il layer di output esiste gia': " + out_path + " (abilitare la sovrascrittura, -y)");
 
     const auto t0 = std::chrono::steady_clock::now();
     GeosContext ctx;
@@ -77,31 +96,32 @@ int SnapCommand::run(const std::vector<std::string>& args, const GlobalOptions& 
     // 1. Caricamento
     io::Layer lines_layer(ctx);
     {
-        ProgressReporter pr(global, "lettura linee", 0);
-        lines_layer = io::load_shapefile(ctx, lines_path, pr.callback());
+        Phase ph(rc, "lettura linee", 0);
+        lines_layer = io::load_layer(ctx, lines_path, ph.callback());
     }
-    print_layer_warnings(lines_path, lines_layer, global);
+    report_layer_warnings(rc, lines_path, lines_layer);
     if (io::shape_family(lines_layer.shape_type) != io::ShapeFamily::PolyLine)
         throw std::runtime_error(lines_path + ": atteso un layer lineare, trovato " + io::shape_type_name(lines_layer.shape_type));
 
     io::Layer polys(ctx);
     {
-        ProgressReporter pr(global, "lettura poligoni", 0);
-        polys = io::load_shapefile(ctx, polys_path, pr.callback());
+        Phase ph(rc, "lettura poligoni", 0);
+        polys = io::load_layer(ctx, polys_path, ph.callback());
     }
-    print_layer_warnings(polys_path, polys, global);
+    report_layer_warnings(rc, polys_path, polys);
     if (io::shape_family(polys.shape_type) != io::ShapeFamily::Polygon)
         throw std::runtime_error(polys_path + ": atteso un layer poligonale, trovato " + io::shape_type_name(polys.shape_type));
+    rc.check_cancelled();
 
     // 2. Indice spaziale delle linee (unico, in sola lettura, condiviso dai thread)
     const auto t_idx = std::chrono::steady_clock::now();
     algo::LineIndex index(algo::extract_lines(ctx, lines_layer), tol);
     size_t line_vertices = 0;
     for (const auto& l : index.lines()) line_vertices += l.pts.size();
-    verbose_log(global, "[indice linee] %zu linee, %zu vertici, %.2f s\n", index.lines().size(), line_vertices,
-                std::chrono::duration<double>(std::chrono::steady_clock::now() - t_idx).count());
-    GEOMETRON_LOG(global, "linee: %zu (da %zu feature), poligoni: %zu, tolleranza: %g\n",
-                  index.lines().size(), lines_layer.size(), polys.size(), tol);
+    rc.detail(strprintf("[indice linee] %zu linee, %zu vertici, %.2f s", index.lines().size(), line_vertices,
+                        std::chrono::duration<double>(std::chrono::steady_clock::now() - t_idx).count()));
+    rc.info(strprintf("linee: %zu (da %zu feature), poligoni: %zu, tolleranza: %g",
+                      index.lines().size(), lines_layer.size(), polys.size(), tol));
 
     // 3. Elaborazione parallela: ogni thread ha il proprio contesto GEOS.
     const int nthreads = configure_threads(global);
@@ -110,7 +130,7 @@ int SnapCommand::run(const std::vector<std::string>& args, const GlobalOptions& 
     algo::SnapStats stats;
     std::string fatal;
     std::atomic<size_t> done{ 0 };
-    ProgressReporter snap_progress(global, "snap", polys.size());
+    Phase snap_progress(rc, "snap", polys.size());
 
 #pragma omp parallel
     {
@@ -126,6 +146,7 @@ int SnapCommand::run(const std::vector<std::string>& args, const GlobalOptions& 
 
 #pragma omp for schedule(dynamic, 4)
             for (int i = 0; i < n; ++i) {
+                if (rc.cancelled()) continue;       // non si puo' uscire da un omp for: si saltano le iterazioni
                 FeatureResult& r = results[static_cast<size_t>(i)];
                 try {
                     const GEOSGeometry* src = polys.geometry(static_cast<size_t>(i));
@@ -165,8 +186,9 @@ int SnapCommand::run(const std::vector<std::string>& args, const GlobalOptions& 
     }
     snap_progress.update(done.load());
     snap_progress.finish();
-    if (!fatal.empty()) {
+    if (!fatal.empty() || rc.cancelled()) {
         for (auto& r : results) if (r.geom) GEOSGeom_destroy_r(ctx, r.geom);
+        rc.check_cancelled();
         throw std::runtime_error(fatal);
     }
 
@@ -176,15 +198,16 @@ int SnapCommand::run(const std::vector<std::string>& args, const GlobalOptions& 
         FeatureResult& r = results[i];
         if (!r.error.empty()) {
             ++errors;
-            if (!global.quiet) std::fprintf(stderr, "errore feature %zu: %s (geometria lasciata invariata)\n", i + 1, r.error.c_str());
+            rc.warning(strprintf("errore feature %zu: %s (geometria lasciata invariata)", i + 1, r.error.c_str()));
         }
         if (r.invalid) {
             ++invalid;
-            if (global.verbose && invalid <= 20) std::fprintf(stderr, "feature %zu: geometria non valida dopo lo snap%s\n", i + 1,
-                                             r.reverted ? " (ripristinata)" : r.fixed ? " (corretta con MakeValid)" : "");
+            if (invalid <= 20)
+                rc.detail(strprintf("feature %zu: geometria non valida dopo lo snap%s", i + 1,
+                                    r.reverted ? " (ripristinata)" : r.fixed ? " (corretta con MakeValid)" : ""));
+            else if (invalid == 21)
+                rc.detail("... (elenco troncato: usa il comando info con --check-valid sull'output)");
         }
-        if (global.verbose && r.invalid && invalid == 21)
-            std::fprintf(stderr, "... (elenco troncato: usa 'geometron info --check-valid -v' sull'output)\n");
         if (r.reverted) ++reverted;
         if (r.fixed) ++fixed;
         if (r.geom) {
@@ -194,20 +217,20 @@ int SnapCommand::run(const std::vector<std::string>& args, const GlobalOptions& 
         }
     }
 
-    // 5. Salvataggio (attributi, .prj e .cpg dei poligoni preservati)
+    // 5. Salvataggio (attributi, sistema di riferimento e codifica dei poligoni preservati)
     {
-        ProgressReporter pr(global, "scrittura", polys.size());
-        io::save_shapefile(ctx, out_path, polys, pr.callback());
+        Phase ph(rc, "scrittura", polys.size());
+        io::save_layer(ctx, out_path, polys, global.overwrite, ph.callback());
     }
 
     const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
-    GEOMETRON_LOG(global, "poligoni modificati: %zu su %zu\n", changed, polys.size());
-    GEOMETRON_LOG(global, "anelli modificati: %zu, tratti sostituiti: %zu, tratti scartati: %zu, vertici inseriti: %zu\n",
-                  stats.rings_changed, stats.stretches_replaced, stats.stretches_rejected, stats.vertices_inserted);
+    rc.info(strprintf("poligoni modificati: %zu su %zu", changed, polys.size()));
+    rc.info(strprintf("anelli modificati: %zu, tratti sostituiti: %zu, tratti scartati: %zu, vertici inseriti: %zu",
+                      stats.rings_changed, stats.stretches_replaced, stats.stretches_rejected, stats.vertices_inserted));
     if (invalid)
-        GEOMETRON_LOG(global, "geometrie non valide dopo lo snap: %zu (ripristinate: %zu, corrette: %zu)\n", invalid, reverted, fixed);
-    if (errors) GEOMETRON_LOG(global, "feature con errori: %zu\n", errors);
-    GEOMETRON_LOG(global, "output: %s (%d thread, %.2f s)\n", out_path.c_str(), nthreads, secs);
+        rc.info(strprintf("geometrie non valide dopo lo snap: %zu (ripristinate: %zu, corrette: %zu)", invalid, reverted, fixed));
+    if (errors) rc.info(strprintf("feature con errori: %zu", errors));
+    rc.info(strprintf("output: %s (%d thread, %.2f s)", out_path.c_str(), nthreads, secs));
     return errors ? 2 : 0;
 }
 

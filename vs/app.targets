@@ -1,5 +1,5 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Per gli eseguibili: copia le DLL di GEOS ($(GeosRoot)\bin) accanto all'exe, se la
+<!-- Per gli eseguibili: copia le DLL di GEOS (e della FileGDB API) ($(GeosRoot)\bin) accanto all'exe, se la
      cartella esiste. Con vcpkg la copia e' automatica. -->
 <Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
   <Target Name="GeometronCopyGeosDlls" AfterTargets="Build" Condition="'$(GeometronUseVcpkg)' != 'true' And Exists('$(GeosRoot)\bin')">
@@ -7,5 +7,12 @@
       <GeosDll Include="$(GeosRoot)\bin\geos*.dll" />
     </ItemGroup>
     <Copy SourceFiles="@(GeosDll)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
+  </Target>
+  <!-- DLL della Esri FileGDB API ($(FileGdbRoot)\bin64), se il supporto e' attivo -->
+  <Target Name="GeometronCopyFileGdbDlls" AfterTargets="Build" Condition="'$(GeometronWithFileGdb)' == 'true' And Exists('$(FileGdbRoot)\bin64')">
+    <ItemGroup>
+      <FileGdbDll Include="$(FileGdbRoot)\bin64\$(FileGdbLib).dll" />
+    </ItemGroup>
+    <Copy SourceFiles="@(FileGdbDll)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
   </Target>
 </Project>

@@ -223,7 +223,7 @@ void for_each_simple(GEOSContextHandle_t ctx, const GEOSGeometry* g, F&& f) {
 Layer::~Layer() { clear(); }
 
 Layer::Layer(Layer&& o) noexcept
-    : shape_type(o.shape_type), attributes(std::move(o.attributes)), prj(std::move(o.prj)), cpg(std::move(o.cpg)),
+    : shape_type(o.shape_type), attributes(std::move(o.attributes)), crs_wkt(std::move(o.crs_wkt)), codepage(o.codepage), grid(o.grid),
       warnings(std::move(o.warnings)), ctx_(o.ctx_), geoms_(std::move(o.geoms_)) {
     o.geoms_.clear();
 }
@@ -233,8 +233,9 @@ Layer& Layer::operator=(Layer&& o) noexcept {
         clear();
         shape_type = o.shape_type;
         attributes = std::move(o.attributes);
-        prj = std::move(o.prj);
-        cpg = std::move(o.cpg);
+        crs_wkt = std::move(o.crs_wkt);
+        codepage = o.codepage;
+        grid = o.grid;
         warnings = std::move(o.warnings);
         ctx_ = o.ctx_;
         geoms_ = std::move(o.geoms_);
@@ -261,8 +262,9 @@ size_t Layer::add_feature(GEOSGeometry* g) {
 
 void Layer::copy_attributes_from(const Layer& other) {
     attributes = other.attributes;
-    prj = other.prj;
-    cpg = other.cpg;
+    crs_wkt = other.crs_wkt;
+    codepage = other.codepage;
+    grid = other.grid;
 }
 
 // ---------------------------------------------------------- conversioni
@@ -380,31 +382,29 @@ Layer load_shapefile(GEOSContextHandle_t ctx, const std::string& shp_path, const
         if (progress && ((i + 1) % 1024 == 0 || i + 1 == n)) progress(i + 1, n);
     }
 
+    std::string cpg_text;
+    std::string cpg = find_sibling(shp_path, "cpg");
+    if (!cpg.empty()) read_text_file(cpg, cpg_text);
+
     std::string dbf = find_sibling(shp_path, "dbf");
     if (!dbf.empty()) {
-        layer.attributes = read_dbf(dbf);
+        Codepage hint = codepage_from_cpg(cpg_text);
+        DbfReadResult d = read_dbf(dbf, cpg.empty() ? nullptr : &hint);
+        layer.attributes = std::move(d.table);
+        layer.codepage = d.codepage;
         if (layer.attributes.row_count() != n) {
             layer.warnings.push_back("il .dbf ha " + std::to_string(layer.attributes.row_count()) +
                                      " righe ma il .shp ha " + std::to_string(n) + " record");
-            DbfTable fixed;
-            for (const auto& f : layer.attributes.fields()) fixed.add_field(f.name, f.type, f.length, f.decimals);
-            fixed.language_driver = layer.attributes.language_driver;
-            for (size_t i = 0; i < n; ++i) {
-                if (i < layer.attributes.row_count()) fixed.add_raw_row(layer.attributes.raw_row(i));
-                else fixed.add_row();
-            }
-            layer.attributes = std::move(fixed);
+            layer.attributes.resize_rows(n);
         }
     }
     else {
         layer.warnings.push_back("file .dbf non trovato: layer senza attributi");
-        for (size_t i = 0; i < n; ++i) layer.attributes.add_row();
+        layer.attributes.resize_rows(n);
     }
 
     std::string prj = find_sibling(shp_path, "prj");
-    if (!prj.empty()) read_text_file(prj, layer.prj);
-    std::string cpg = find_sibling(shp_path, "cpg");
-    if (!cpg.empty()) read_text_file(cpg, layer.cpg);
+    if (!prj.empty()) read_text_file(prj, layer.crs_wkt);
     return layer;
 }
 
@@ -434,9 +434,9 @@ void save_shapefile(GEOSContextHandle_t ctx, const std::string& shp_path, const 
     }
     writer.close();
 
-    write_dbf(change_extension(path, "dbf"), layer.attributes);
-    if (!layer.prj.empty()) write_text_file(change_extension(path, "prj"), layer.prj);
-    if (!layer.cpg.empty()) write_text_file(change_extension(path, "cpg"), layer.cpg);
+    write_dbf(change_extension(path, "dbf"), layer.attributes, layer.codepage);
+    write_text_file(change_extension(path, "cpg"), codepage_cpg_name(layer.codepage));
+    if (!layer.crs_wkt.empty()) write_text_file(change_extension(path, "prj"), layer.crs_wkt);
 }
 
 } // namespace geometron::io

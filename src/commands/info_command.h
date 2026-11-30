@@ -4,14 +4,16 @@
 
 namespace geometron {
 
-// geometron info <file.shp> [--check-valid]
-// Stampa tipo, numero di feature, bounding box, campi e (opzionalmente) validita' GEOS.
+// geometron info LAYER [--check-valid]
+// Stampa tipo, numero di feature, estensione, campi e (opzionalmente) validita' GEOS.
 class InfoCommand : public Command {
 public:
     std::string name() const override { return "info"; }
-    std::string summary() const override { return "mostra informazioni su uno shapefile"; }
-    std::string help() const override;
-    int run(const std::vector<std::string>& args, const GlobalOptions& global) override;
+    std::string title() const override { return "Informazioni su un layer"; }
+    std::string summary() const override { return "mostra informazioni su un layer (shapefile o FileGDB)"; }
+    std::string description() const override;
+    std::vector<ParamSpec> params() const override;
+    int execute(const ParamValues& values, RunContext& rc) override;
 };
 
 } // namespace geometron

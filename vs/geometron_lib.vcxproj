@@ -59,12 +59,14 @@
     </Link>
   </ItemDefinitionGroup>
   <ItemGroup>
-    <ClCompile Include="..\src\core\args.cpp" />
     <ClCompile Include="..\src\core\command.cpp" />
     <ClCompile Include="..\src\core\geos_context.cpp" />
     <ClCompile Include="..\src\io\file_util.cpp" />
     <ClCompile Include="..\src\io\shp_file.cpp" />
+    <ClCompile Include="..\src\io\attribute_table.cpp" />
     <ClCompile Include="..\src\io\dbf_file.cpp" />
+    <ClCompile Include="..\src\io\datasource.cpp" />
+    <ClCompile Include="..\src\io\filegdb_layer.cpp" />
     <ClCompile Include="..\src\io\shapefile_layer.cpp" />
     <ClCompile Include="..\src\algo\line_snapper.cpp" />
     <ClCompile Include="..\src\commands\common.cpp" />
@@ -73,14 +75,15 @@
     <ClCompile Include="..\src\commands\builtin_commands.cpp" />
   </ItemGroup>
   <ItemGroup>
-    <ClInclude Include="..\src\core\args.h" />
     <ClInclude Include="..\src\core\command.h" />
     <ClInclude Include="..\src\core\geos_context.h" />
     <ClInclude Include="..\src\core\version.h" />
     <ClInclude Include="..\src\io\byte_order.h" />
     <ClInclude Include="..\src\io\file_util.h" />
     <ClInclude Include="..\src\io\shp_file.h" />
+    <ClInclude Include="..\src\io\attribute_table.h" />
     <ClInclude Include="..\src\io\dbf_file.h" />
+    <ClInclude Include="..\src\io\datasource.h" />
     <ClInclude Include="..\src\io\shapefile_layer.h" />
     <ClInclude Include="..\src\algo\box_tree.h" />
     <ClInclude Include="..\src\algo\line_snapper.h" />

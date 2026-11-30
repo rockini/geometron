@@ -195,63 +195,174 @@ void ShpReader::read(size_t i, ShpRecord& rec) {
     cur_pos_ = offsets_[i] + 8 + len;
 
     try {
-        ByteReader r(buffer_.data(), buffer_.size());
-        int32_t t = r.i32_le();
-        if (!shape_type_valid(t)) fail("tipo di shape non valido: " + std::to_string(t));
-        rec.type = static_cast<ShapeType>(t);
-        const ShapeFamily fam = shape_family(rec.type);
-
-        switch (fam) {
-        case ShapeFamily::Null:
-            break;
-
-        case ShapeFamily::Point:
-            read_points(r, 1, rec);
-            if (rec.type == ShapeType::PointZ) {
-                rec.z.push_back(r.f64_le());
-                if (r.remaining() >= 8) rec.m.push_back(r.f64_le());
-            }
-            else if (rec.type == ShapeType::PointM) {
-                rec.m.push_back(r.f64_le());
-            }
-            break;
-
-        case ShapeFamily::MultiPoint: {
-            r.skip(32);                                         // bbox
-            int32_t n = r.i32_le();
-            if (n < 0 || size_t(n) * 16 > r.remaining()) fail("numero di punti non valido");
-            read_points(r, size_t(n), rec);
-            if (shape_has_z(rec.type)) { read_z_block(r, size_t(n), rec); read_m_block(r, size_t(n), rec, true); }
-            else if (shape_has_m(rec.type)) read_m_block(r, size_t(n), rec, true);
-            break;
-        }
-
-        case ShapeFamily::PolyLine:
-        case ShapeFamily::Polygon: {
-            r.skip(32);                                         // bbox
-            int32_t np = r.i32_le();
-            int32_t n = r.i32_le();
-            if (np < 0 || n < 0 || size_t(np) * 4 + size_t(n) * 16 > r.remaining())
-                fail("numero di parti/punti non valido");
-            rec.parts.resize(size_t(np));
-            for (auto& p : rec.parts) p = r.i32_le();
-            for (size_t k = 0; k < rec.parts.size(); ++k) {
-                if (rec.parts[k] < 0 || rec.parts[k] > n || (k > 0 && rec.parts[k] < rec.parts[k - 1]))
-                    fail("indici di parte non validi");
-            }
-            if (np > 0 && rec.parts[0] != 0) fail("la prima parte non inizia dal punto 0");
-            read_points(r, size_t(n), rec);
-            if (shape_has_z(rec.type)) { read_z_block(r, size_t(n), rec); read_m_block(r, size_t(n), rec, true); }
-            else if (shape_has_m(rec.type)) read_m_block(r, size_t(n), rec, true);
-            break;
-        }
-
-        default:
-            fail(std::string("tipo di shape non supportato: ") + shape_type_name(rec.type));
-        }
+        decode_shape(buffer_.data(), buffer_.size(), rec);
     }
     catch (const std::runtime_error& e) {
         fail("record " + std::to_string(i + 1) + " di " + path_ + ": " + e.what());
+    }
+}
+
+// ------------------------------------------------------- codifica/decodifica
+
+void decode_shape(const uint8_t* data, size_t size, ShpRecord& rec, bool* has_curves) {
+    rec.clear();
+    if (has_curves) *has_curves = false;
+    ByteReader r(data, size);
+    const int32_t raw = r.i32_le();
+    const uint32_t uraw = static_cast<uint32_t>(raw);
+
+    // Tipo: standard shapefile, tipi estesi Esri (Z senza M) o tipi "generali"
+    // FileGDB (50..53) con i flag nei bit alti.
+    ShapeFamily fam = ShapeFamily::Unknown;
+    bool z = false, m = false, m_optional = false;
+    const int32_t base = static_cast<int32_t>(uraw & 0x00FFFFFFu);
+    if (base >= 50 && base <= 54) {
+        fam = base == 50 ? ShapeFamily::PolyLine : base == 51 ? ShapeFamily::Polygon
+            : base == 52 ? ShapeFamily::Point : base == 53 ? ShapeFamily::MultiPoint : ShapeFamily::MultiPatch;
+        z = (uraw & 0x80000000u) != 0;
+        m = (uraw & 0x40000000u) != 0;
+        if (has_curves) *has_curves = (uraw & 0x20000000u) != 0;
+    }
+    else {
+        switch (raw) {
+        case 9:  fam = ShapeFamily::Point; z = true; break;          // PointZ senza M (Esri)
+        case 10: fam = ShapeFamily::PolyLine; z = true; break;
+        case 19: fam = ShapeFamily::Polygon; z = true; break;
+        case 20: fam = ShapeFamily::MultiPoint; z = true; break;
+        default:
+            if (!shape_type_valid(raw)) fail("tipo di shape non valido: " + std::to_string(raw));
+            fam = shape_family(static_cast<ShapeType>(raw));
+            z = shape_has_z(static_cast<ShapeType>(raw));
+            m = shape_has_m(static_cast<ShapeType>(raw));
+            m_optional = z;                                         // nei tipi Z la M e' opzionale
+        }
+    }
+    if (fam == ShapeFamily::Null) { rec.type = ShapeType::Null; return; }
+    if (fam == ShapeFamily::MultiPatch || fam == ShapeFamily::Unknown)
+        fail("tipo di shape non supportato: " + std::to_string(raw));
+    rec.type = make_shape_type(fam, z);
+
+    switch (fam) {
+    case ShapeFamily::Point:
+        read_points(r, 1, rec);
+        if (z) rec.z.push_back(r.f64_le());
+        if (m && (!m_optional || r.remaining() >= 8)) rec.m.push_back(r.f64_le());
+        break;
+
+    case ShapeFamily::MultiPoint: {
+        r.skip(32);                                         // bbox
+        int32_t n = r.i32_le();
+        if (n < 0 || size_t(n) * 16 > r.remaining()) fail("numero di punti non valido");
+        read_points(r, size_t(n), rec);
+        if (z) read_z_block(r, size_t(n), rec);
+        if (m) read_m_block(r, size_t(n), rec, true);
+        break;
+    }
+
+    case ShapeFamily::PolyLine:
+    case ShapeFamily::Polygon: {
+        r.skip(32);                                         // bbox
+        int32_t np = r.i32_le();
+        int32_t n = r.i32_le();
+        if (np < 0 || n < 0 || size_t(np) * 4 + size_t(n) * 16 > r.remaining())
+            fail("numero di parti/punti non valido");
+        rec.parts.resize(size_t(np));
+        for (auto& p : rec.parts) p = r.i32_le();
+        for (size_t k = 0; k < rec.parts.size(); ++k) {
+            if (rec.parts[k] < 0 || rec.parts[k] > n || (k > 0 && rec.parts[k] < rec.parts[k - 1]))
+                fail("indici di parte non validi");
+        }
+        if (np > 0 && rec.parts[0] != 0) fail("la prima parte non inizia dal punto 0");
+        read_points(r, size_t(n), rec);
+        if (z) read_z_block(r, size_t(n), rec);
+        if (m) read_m_block(r, size_t(n), rec, true);
+        // Eventuali curve (FileGDB) seguono: vengono ignorate, restano i vertici.
+        break;
+    }
+
+    default:
+        fail("tipo di shape non supportato: " + std::to_string(raw));
+    }
+}
+
+void encode_shape(const ShpRecord& rec, ByteWriter& c, bool esri_z_without_m) {
+    const bool z = shape_has_z(rec.type);
+    const bool m_type = shape_has_m(rec.type) && !z;   // tipi M puri: la M e' obbligatoria
+    const size_t n = rec.points.size();
+    if (z && rec.z.size() != n) fail("numero di valori Z diverso dal numero di punti");
+    const bool write_m = !esri_z_without_m && (m_type || (z && rec.m.size() == n && n > 0));
+    const ShapeFamily fam = shape_family(rec.type);
+
+    auto m_at = [&](size_t i) { return i < rec.m.size() ? rec.m[i] : 0.0; };
+
+    int32_t code = static_cast<int32_t>(rec.type);
+    if (esri_z_without_m && z) {
+        switch (fam) {
+        case ShapeFamily::Point: code = 9; break;
+        case ShapeFamily::PolyLine: code = 10; break;
+        case ShapeFamily::Polygon: code = 19; break;
+        case ShapeFamily::MultiPoint: code = 20; break;
+        default: break;
+        }
+    }
+    c.i32_le(code);
+
+    Bounds rb;
+    bool rhas = false;
+    for (const auto& p : rec.points) expand(rb, rhas, p.x, p.y);
+    double zmin = 0, zmax = 0, mmin = 0, mmax = 0;
+    bool mhas = false;
+    for (size_t i = 0; i < rec.z.size(); ++i) {
+        if (i == 0) zmin = zmax = rec.z[i];
+        else { zmin = std::min(zmin, rec.z[i]); zmax = std::max(zmax, rec.z[i]); }
+    }
+    if (write_m) {
+        for (size_t i = 0; i < n; ++i) {
+            double mv = m_at(i);
+            if (is_m_nodata(mv)) continue;
+            if (!mhas) { mmin = mmax = mv; mhas = true; }
+            else { mmin = std::min(mmin, mv); mmax = std::max(mmax, mv); }
+        }
+    }
+
+    switch (fam) {
+    case ShapeFamily::Null:
+        break;
+
+    case ShapeFamily::Point:
+        if (n != 1) fail("un record Point deve avere esattamente un punto");
+        c.f64_le(rec.points[0].x);
+        c.f64_le(rec.points[0].y);
+        if (z) c.f64_le(rec.z[0]);
+        if (rec.type == ShapeType::PointZ && !esri_z_without_m) c.f64_le(m_at(0));   // la M di PointZ e' obbligatoria
+        else if (rec.type == ShapeType::PointM) c.f64_le(m_at(0));
+        break;
+
+    case ShapeFamily::MultiPoint:
+    case ShapeFamily::PolyLine:
+    case ShapeFamily::Polygon: {
+        c.f64_le(rb.xmin); c.f64_le(rb.ymin); c.f64_le(rb.xmax); c.f64_le(rb.ymax);
+        if (fam != ShapeFamily::MultiPoint) {
+            if (rec.parts.empty() && n > 0) fail("record con punti ma senza parti");
+            c.i32_le(static_cast<int32_t>(rec.parts.size()));
+        }
+        c.i32_le(static_cast<int32_t>(n));
+        if (fam != ShapeFamily::MultiPoint)
+            for (int32_t p : rec.parts) c.i32_le(p);
+        for (const auto& p : rec.points) { c.f64_le(p.x); c.f64_le(p.y); }
+        if (z) {
+            c.f64_le(zmin); c.f64_le(zmax);         // range Z come double (bug dell'originale: int32)
+            for (double v : rec.z) c.f64_le(v);
+        }
+        if (write_m) {
+            c.f64_le(mmin); c.f64_le(mmax);
+            for (size_t i = 0; i < n; ++i) c.f64_le(m_at(i));
+        }
+        break;
+    }
+
+    default:
+        fail(std::string("tipo di shape non supportato in scrittura: ") + shape_type_name(rec.type));
     }
 }
 
@@ -306,19 +417,12 @@ void ShpWriter::write(const ShpRecord& rec) {
     if (rec.type != ShapeType::Null && rec.type != type_)
         fail(std::string("tipo di record ") + shape_type_name(rec.type) + " diverso dal tipo del file " + shape_type_name(type_));
 
-    const bool z = shape_has_z(rec.type);
-    const bool m_type = shape_has_m(rec.type) && !z;   // tipi M puri: la M e' obbligatoria
-    const size_t n = rec.points.size();
-    if (z && rec.z.size() != n) fail("numero di valori Z diverso dal numero di punti");
-    const bool write_m = m_type || (z && rec.m.size() == n && n > 0);
-
-    auto m_at = [&](size_t i) { return i < rec.m.size() ? rec.m[i] : 0.0; };
-
     ByteWriter c;
-    c.i32_le(static_cast<int32_t>(rec.type));
-    const ShapeFamily fam = shape_family(rec.type);
+    encode_shape(rec, c, false);
 
-    // Bounding box del record
+    // Bounding box del record (per l'header del file)
+    const bool z = shape_has_z(rec.type);
+    const size_t n = rec.points.size();
     Bounds rb;
     bool rhas = false;
     for (const auto& p : rec.points) expand(rb, rhas, p.x, p.y);
@@ -328,52 +432,11 @@ void ShpWriter::write(const ShpRecord& rec) {
         if (i == 0) zmin = zmax = rec.z[i];
         else { zmin = std::min(zmin, rec.z[i]); zmax = std::max(zmax, rec.z[i]); }
     }
-    if (write_m) {
-        for (size_t i = 0; i < n; ++i) {
-            double mv = m_at(i);
-            if (is_m_nodata(mv)) continue;
-            if (!mhas) { mmin = mmax = mv; mhas = true; }
-            else { mmin = std::min(mmin, mv); mmax = std::max(mmax, mv); }
-        }
-    }
-
-    switch (fam) {
-    case ShapeFamily::Null:
-        break;
-
-    case ShapeFamily::Point:
-        if (n != 1) fail("un record Point deve avere esattamente un punto");
-        c.f64_le(rec.points[0].x);
-        c.f64_le(rec.points[0].y);
-        if (rec.type == ShapeType::PointZ) { c.f64_le(rec.z[0]); c.f64_le(m_at(0)); }   // la M di PointZ e' obbligatoria
-        else if (rec.type == ShapeType::PointM) c.f64_le(m_at(0));
-        break;
-
-    case ShapeFamily::MultiPoint:
-    case ShapeFamily::PolyLine:
-    case ShapeFamily::Polygon: {
-        c.f64_le(rb.xmin); c.f64_le(rb.ymin); c.f64_le(rb.xmax); c.f64_le(rb.ymax);
-        if (fam != ShapeFamily::MultiPoint) {
-            if (rec.parts.empty() && n > 0) fail("record con punti ma senza parti");
-            c.i32_le(static_cast<int32_t>(rec.parts.size()));
-        }
-        c.i32_le(static_cast<int32_t>(n));
-        if (fam != ShapeFamily::MultiPoint)
-            for (int32_t p : rec.parts) c.i32_le(p);
-        for (const auto& p : rec.points) { c.f64_le(p.x); c.f64_le(p.y); }
-        if (z) {
-            c.f64_le(zmin); c.f64_le(zmax);         // range Z come double (bug dell'originale: int32)
-            for (double v : rec.z) c.f64_le(v);
-        }
-        if (write_m) {
-            c.f64_le(mmin); c.f64_le(mmax);
-            for (size_t i = 0; i < n; ++i) c.f64_le(m_at(i));
-        }
-        break;
-    }
-
-    default:
-        fail(std::string("tipo di shape non supportato in scrittura: ") + shape_type_name(rec.type));
+    for (size_t i = 0; i < rec.m.size() && i < n; ++i) {
+        const double mv = rec.m[i];
+        if (is_m_nodata(mv)) continue;
+        if (!mhas) { mmin = mmax = mv; mhas = true; }
+        else { mmin = std::min(mmin, mv); mmax = std::max(mmax, mv); }
     }
 
     const int32_t content_words = static_cast<int32_t>(c.size() / 2);

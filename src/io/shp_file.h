@@ -61,6 +61,18 @@ struct ShpRecord {
     size_t part_end(size_t i) const { return i + 1 < parts.size() ? static_cast<size_t>(parts[i + 1]) : points.size(); }
 };
 
+class ByteWriter;
+
+// Decodifica il contenuto binario di una shape (record shp senza header, oppure
+// ShapeBuffer FileGDB). Gestisce anche i tipi estesi Esri (Z senza M: 9, 10, 19, 20)
+// e i tipi "generali" FileGDB (50..53 con flag Z/M/curve). Le curve sono ignorate
+// (restano i vertici); has_curves lo segnala. Lancia std::runtime_error.
+void decode_shape(const uint8_t* data, size_t size, ShpRecord& rec, bool* has_curves = nullptr);
+
+// Codifica una shape. esri_z_without_m: per i tipi Z usa i codici estesi Esri senza M
+// (formato preferito dalle FileGDB con geometrie Z).
+void encode_shape(const ShpRecord& rec, ByteWriter& out, bool esri_z_without_m);
+
 class ShpReader {
 public:
     // Apre il .shp; usa il .shx se presente. Lancia std::runtime_error.

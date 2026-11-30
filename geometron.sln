@@ -7,6 +7,8 @@ Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "geometron", "vs\geometron.v
 EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "geometron_lib", "vs\geometron_lib.vcxproj", "{E4E7DDA8-C034-4F81-836B-DCB2D9E04670}"
 EndProject
+Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "geometron_gui", "vs\geometron_gui.vcxproj", "{2AAA4333-ACF8-4EB5-B8BB-D4CA6F9F66D4}"
+EndProject
 Project("{8BC9CEB8-8B4A-11D0-8D11-00A0C91BC942}") = "geometron_tests", "vs\geometron_tests.vcxproj", "{54A4B464-5C67-4CC6-9DBB-662D4A225B2C}"
 EndProject
 Global
@@ -27,6 +29,10 @@ Global
 		{54A4B464-5C67-4CC6-9DBB-662D4A225B2C}.Debug|x64.Build.0 = Debug|x64
 		{54A4B464-5C67-4CC6-9DBB-662D4A225B2C}.Release|x64.ActiveCfg = Release|x64
 		{54A4B464-5C67-4CC6-9DBB-662D4A225B2C}.Release|x64.Build.0 = Release|x64
+		{2AAA4333-ACF8-4EB5-B8BB-D4CA6F9F66D4}.Debug|x64.ActiveCfg = Debug|x64
+		{2AAA4333-ACF8-4EB5-B8BB-D4CA6F9F66D4}.Debug|x64.Build.0 = Debug|x64
+		{2AAA4333-ACF8-4EB5-B8BB-D4CA6F9F66D4}.Release|x64.ActiveCfg = Release|x64
+		{2AAA4333-ACF8-4EB5-B8BB-D4CA6F9F66D4}.Release|x64.Build.0 = Release|x64
 	EndGlobalSection
 	GlobalSection(SolutionProperties) = preSolution
 		HideSolutionNode = FALSE

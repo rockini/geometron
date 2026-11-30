@@ -1,7 +1,12 @@
 #include "file_util.h"
 #include "byte_order.h"
 
+#include "attribute_table.h"
+
 #include <cctype>
+#include <cstring>
+#include <filesystem>
+#include <system_error>
 #include <stdexcept>
 
 namespace geometron::io {
@@ -15,7 +20,10 @@ bool File::open(const std::string& path, const char* mode) {
     close();
     path_ = path;
 #ifdef _WIN32
-    if (fopen_s(&fp_, path.c_str(), mode) != 0) fp_ = nullptr;
+    // Percorsi UTF-8 -> API wide: funzionano anche nomi con caratteri non ANSI.
+    const std::wstring wpath = utf8_to_wide(path);
+    const std::wstring wmode(mode, mode + std::strlen(mode));
+    if (_wfopen_s(&fp_, wpath.c_str(), wmode.c_str()) != 0) fp_ = nullptr;
 #else
     fp_ = std::fopen(path.c_str(), mode);
 #endif
@@ -93,6 +101,19 @@ std::string extension_lower(const std::string& path) {
 bool file_exists(const std::string& path) {
     File f;
     return f.open(path, "rb");
+}
+
+static std::filesystem::path fs_path(const std::string& utf8) {
+#ifdef _WIN32
+    return std::filesystem::path(utf8_to_wide(utf8));
+#else
+    return std::filesystem::path(utf8);
+#endif
+}
+
+bool directory_exists(const std::string& path) {
+    std::error_code ec;
+    return std::filesystem::is_directory(fs_path(path), ec);
 }
 
 std::string find_sibling(const std::string& path, const std::string& ext) {

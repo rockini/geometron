@@ -10,6 +10,13 @@
   Se esiste z:\libs\GEOS\bin, le DLL di GEOS vengono copiate accanto all'eseguibile
   (vedi app.targets). La cartella si puo' cambiare con la proprieta' GeosRoot.
 
+  Esri File Geodatabase API (opzionale, per leggere/scrivere .gdb):
+  si scarica da https://github.com/Esri/file-geodatabase-api (build Visual Studio 2022)
+  e si estrae in z:\libs\FileGDB_API (cartelle include, lib64, bin64). Se esiste
+  z:\libs\FileGDB_API\include\FileGDBAPI.h il supporto viene attivato da solo
+  (GEOMETRON_WITH_FILEGDB, FileGDBAPI.lib / FileGDBAPID.lib, copia delle DLL).
+  La cartella si cambia con la proprieta' FileGdbRoot; /p:GeometronWithFileGdb=false lo disattiva.
+
   In alternativa si puo' usare vcpkg (vcpkg.json nella radice) compilando con
   /p:GeometronUseVcpkg=true : in quel caso include e librerie arrivano da vcpkg.
 -->
@@ -18,6 +25,11 @@
   <PropertyGroup>
     <GeosRoot Condition="'$(GeosRoot)' == ''">z:\libs\GEOS</GeosRoot>
     <GeometronUseVcpkg Condition="'$(GeometronUseVcpkg)' == ''">false</GeometronUseVcpkg>
+    <FileGdbRoot Condition="'$(FileGdbRoot)' == ''">z:\libs\FileGDB_API</FileGdbRoot>
+    <GeometronWithFileGdb Condition="'$(GeometronWithFileGdb)' == '' And Exists('$(FileGdbRoot)\include\FileGDBAPI.h')">true</GeometronWithFileGdb>
+    <GeometronWithFileGdb Condition="'$(GeometronWithFileGdb)' == ''">false</GeometronWithFileGdb>
+    <FileGdbLib Condition="'$(Configuration)' == 'Debug'">FileGDBAPID</FileGdbLib>
+    <FileGdbLib Condition="'$(Configuration)' != 'Debug'">FileGDBAPI</FileGdbLib>
   </PropertyGroup>
 
   <PropertyGroup Label="Vcpkg" Condition="'$(GeometronUseVcpkg)' == 'true'">
@@ -52,6 +64,17 @@
     <Link>
       <SubSystem>Console</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
+    </Link>
+  </ItemDefinitionGroup>
+
+  <ItemDefinitionGroup Condition="'$(GeometronWithFileGdb)' == 'true'">
+    <ClCompile>
+      <PreprocessorDefinitions>GEOMETRON_WITH_FILEGDB;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(FileGdbRoot)\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <Link>
+      <AdditionalLibraryDirectories>$(FileGdbRoot)\lib64;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>$(FileGdbLib).lib;%(AdditionalDependencies)</AdditionalDependencies>
     </Link>
   </ItemDefinitionGroup>
 

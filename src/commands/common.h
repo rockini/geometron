@@ -6,46 +6,70 @@
 #include "../io/shapefile_layer.h"
 
 #include <chrono>
+#include <exception>
 #include <cstdio>
+#include <mutex>
 #include <string>
 
 namespace geometron {
 
-// Stampa su stderr gli avvisi di caricamento di un layer (se non in modalita' quiet).
-void print_layer_warnings(const std::string& label, const io::Layer& layer, const GlobalOptions& g);
+// Riporta gli avvisi di caricamento di un layer (max 10, tutti in modalita' verbose).
+void report_layer_warnings(RunContext& rc, const std::string& label, const io::Layer& layer);
 
 // Numero di thread effettivo (0 = default OpenMP). Applica omp_set_num_threads se richiesto.
 int configure_threads(const GlobalOptions& g);
 
-// Avanzamento di una fase, stampato su stderr solo con --verbose.
-// Aggiorna al massimo una volta al secondo; su console riscrive la stessa riga.
-// update() non e' thread-safe: con OpenMP va chiamato da un solo thread.
-class ProgressReporter {
-public:
-    ProgressReporter(const GlobalOptions& g, const std::string& label, size_t total);
-    ~ProgressReporter() { finish(); }
-    void update(size_t done);
-    void finish();                          // stampa la riga finale con il tempo impiegato
-    double elapsed() const;
+// Formatta come printf.
+std::string strprintf(const char* fmt, ...)
+#if defined(__GNUC__)
+    __attribute__((format(printf, 1, 2)))
+#endif
+    ;
 
-    // Adattatore per io::ProgressFn
-    io::ProgressFn callback() { return [this](size_t d, size_t t) { total_ = t; update(d); }; }
+// Avanzamento di una fase: limita la frequenza delle chiamate a RunContext::progress
+// (al massimo ~10 al secondo) e controlla l'annullamento.
+// update() non e' thread-safe: con OpenMP va chiamato da un solo thread.
+class Phase {
+public:
+    Phase(RunContext& rc, std::string label, size_t total);
+    ~Phase() { if (std::uncaught_exceptions() == 0) finish(); }
+    Phase(const Phase&) = delete;
+    Phase& operator=(const Phase&) = delete;
+
+    void update(size_t done);
+    void finish();
+    void set_total(size_t t) { total_ = t; }
+
+    // Adattatore per io::ProgressFn (lancia "operazione annullata" se richiesto).
+    io::ProgressFn callback() {
+        return [this](size_t d, size_t t) { total_ = t; rc_.check_cancelled(); update(d); };
+    }
 
 private:
-    void print(size_t done, bool final_line);
-    bool enabled_;
-    bool tty_;
-    bool finished_ = false;
+    RunContext& rc_;
     std::string label_;
     size_t total_;
     size_t last_done_ = 0;
-    std::chrono::steady_clock::time_point start_, last_print_;
+    bool finished_ = false;
+    std::chrono::steady_clock::time_point last_;
 };
 
-// Messaggio di fase su stderr (solo con --verbose).
-void verbose_log(const GlobalOptions& g, const char* fmt, ...);
+// RunContext per la console: messaggi su stdout, avvisi e avanzamento su stderr.
+// L'avanzamento e' stampato solo con --verbose (ogni secondo su console, ogni 10 s su file).
+class ConsoleRunContext : public RunContext {
+public:
+    explicit ConsoleRunContext(const GlobalOptions& g);
+    void info(const std::string& msg) override;
+    void warning(const std::string& msg) override;
+    void detail(const std::string& msg) override;
+    void progress(const std::string& phase, size_t done, size_t total, bool final_update) override;
 
-// printf condizionato da quiet.
-#define GEOMETRON_LOG(g, ...) do { if (!(g).quiet) std::fprintf(stdout, __VA_ARGS__); } while (0)
+private:
+    std::mutex mu_;
+    bool tty_;
+    std::string phase_;
+    std::chrono::steady_clock::time_point phase_start_, last_print_;
+    bool line_open_ = false;
+};
 
 } // namespace geometron
