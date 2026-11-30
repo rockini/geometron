@@ -10,9 +10,12 @@
 // puo' cambiare.
 //
 // Algoritmo per ogni anello (esterno o buco) e ogni linea candidata:
+//  0. si considerano solo i pezzi di linea vicini all'anello (indice LineIndex);
 //  1. si marcano i vertici della linea entro tolleranza dall'anello e si verifica
 //     che anche i segmenti tra essi restino entro tolleranza (campionamento);
 //  2. ogni sequenza massimale di vertici/segmenti "vicini" (run) e' un tratto da applicare;
+//     dalle estremita' del run si tolgono i vertici che "sforano" oltre un angolo
+//     dell'anello (si proiettano tutti sullo stesso punto del bordo);
 //  3. si proiettano gli estremi del run sull'anello: individuano due archi possibili;
 //     si sceglie l'arco i cui vertici sono tutti entro tolleranza dal run e la cui
 //     lunghezza e' piu' simile a quella del run;
@@ -23,10 +26,14 @@
 //     rimuoverli, se non per sostituirli con un vertice identico (linee che si toccano).
 //  Caso speciale: linea chiusa che corrisponde a tutto l'anello -> l'anello diventa la linea.
 //
-// Tutte le operazioni GEOS usano l'API C rientrante con il contesto passato al
-// costruttore: per l'uso con OpenMP creare un LineSnapper per thread.
+// Le distanze punto-anello sono calcolate con un indice di segmenti (BoxTree) costruito
+// per ogni anello: costo O(log n) per query, senza allocare geometrie GEOS.
+// Le operazioni GEOS (lettura coordinate, costruzione del risultato) usano l'API C
+// rientrante con il contesto passato al costruttore: con OpenMP creare un LineSnapper
+// per thread; il LineIndex invece e' unico e condiviso.
 
 #include "../io/shapefile_layer.h"
+#include "box_tree.h"
 
 #include <geos_c.h>
 
@@ -59,40 +66,54 @@ struct SnapStats {
     }
 };
 
+// Indice spaziale delle linee, condiviso (sola lettura) da tutti i thread.
+// Le linee sono divise in "pezzi" di al piu' kChunkSegments segmenti: una linea lunga
+// che attraversa tutto il dataset viene cosi' esaminata solo nei pezzi vicini al poligono.
+class LineIndex {
+public:
+    static constexpr size_t kChunkSegments = 32;
+
+    LineIndex(std::vector<SnapLine> lines, double tolerance);
+
+    const std::vector<SnapLine>& lines() const { return lines_; }
+    double tolerance() const { return tol_; }
+
+    struct Hit {
+        size_t line;
+        size_t first, last;     // intervallo di vertici [first, last] della linea
+    };
+    // Pezzi di linea il cui envelope (allargato della tolleranza) interseca il rettangolo.
+    // Ordinati per linea e vertice; pezzi contigui della stessa linea vengono uniti.
+    std::vector<Hit> query(const Box& box) const;
+
+private:
+    struct Chunk { size_t line, first, last; };
+    std::vector<SnapLine> lines_;
+    std::vector<Chunk> chunks_;
+    BoxTree tree_;
+    double tol_;
+};
+
 // Estrae le linee (LineString e componenti di MultiLineString) da un layer.
 // Da chiamare nel thread principale; il risultato e' sola lettura e condivisibile tra thread.
 std::vector<SnapLine> extract_lines(GEOSContextHandle_t ctx, const io::Layer& layer);
 
 class LineSnapper {
 public:
-    LineSnapper(GEOSContextHandle_t ctx, const std::vector<SnapLine>& lines, double tolerance);
-    ~LineSnapper();
-    LineSnapper(const LineSnapper&) = delete;
-    LineSnapper& operator=(const LineSnapper&) = delete;
+    LineSnapper(GEOSContextHandle_t ctx, const LineIndex& index);
 
     // Applica lo snap a una geometria poligonale (Polygon/MultiPolygon).
     // Ritorna una NUOVA geometria (creata nel contesto di questo snapper) se il
     // bordo e' stato modificato, nullptr se non ci sono modifiche.
     GEOSGeometry* snap(const GEOSGeometry* polygonal, SnapStats& stats);
 
-    // Snap di un singolo anello chiuso (primo punto == ultimo). Esposto per i test.
-    bool snap_ring(std::vector<Coord>& closed_ring, const std::vector<size_t>& candidates, SnapStats& stats);
+    // Snap di un singolo anello chiuso (primo punto == ultimo).
+    bool snap_ring(std::vector<Coord>& closed_ring, SnapStats& stats);
 
 private:
-    struct Projection { double pos; double dist; };
-
-    std::vector<size_t> query(double minx, double miny, double maxx, double maxy);
-    bool apply_run(std::vector<Coord>& ring, std::vector<char>& locked, const std::vector<Coord>& run, SnapStats& stats);
-    Projection project(const std::vector<Coord>& ring, const Coord& p) const;
-    double arc_length(const std::vector<Coord>& ring, double from, double to) const;
-    GEOSGeometry* make_linestring(const std::vector<Coord>& pts, bool close) const;
-    bool within(const GEOSPreparedGeometry* prep, double x, double y) const;
-
     GEOSContextHandle_t ctx_;
-    const std::vector<SnapLine>& lines_;
+    const LineIndex& index_;
     double tol_;
-    GEOSSTRtree* tree_ = nullptr;
-    std::vector<GEOSGeometry*> envelopes_;  // tenuti vivi finche' esiste l'albero
 };
 
 } // namespace geometron::algo

@@ -42,11 +42,13 @@
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
     <ClCompile>
       <PreprocessorDefinitions>_DEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>z:\libs\GEOS\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
     </ClCompile>
   </ItemDefinitionGroup>
   <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
     <ClCompile>
       <PreprocessorDefinitions>NDEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>z:\libs\GEOS\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
       <FunctionLevelLinking>true</FunctionLevelLinking>
       <IntrinsicFunctions>true</IntrinsicFunctions>
       <Optimization>MaxSpeed</Optimization>
@@ -80,6 +82,7 @@
     <ClInclude Include="..\src\io\shp_file.h" />
     <ClInclude Include="..\src\io\dbf_file.h" />
     <ClInclude Include="..\src\io\shapefile_layer.h" />
+    <ClInclude Include="..\src\algo\box_tree.h" />
     <ClInclude Include="..\src\algo\line_snapper.h" />
     <ClInclude Include="..\src\commands\common.h" />
     <ClInclude Include="..\src\commands\info_command.h" />

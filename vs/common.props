@@ -2,27 +2,31 @@
 <!--
   Impostazioni comuni a tutti i progetti della soluzione geometron.
 
-  GEOS (solo API C, libreria geos_c) puo' essere referenziata in due modi:
+  GEOS (solo API C, libreria geos_c):
+  i percorsi sono impostati direttamente nei progetti (Debug e Release):
+    C/C++  > Generale > Directory di inclusione aggiuntive : z:\libs\GEOS\include
+    Linker > Generale > Directory librerie aggiuntive      : z:\libs\GEOS\lib
+    Linker > Input    > Dipendenze aggiuntive              : geos_c.lib
+  Se esiste z:\libs\GEOS\bin, le DLL di GEOS vengono copiate accanto all'eseguibile
+  (vedi app.targets). La cartella si puo' cambiare con la proprieta' GeosRoot.
 
-  1) vcpkg in modalita' manifest (default): il file vcpkg.json nella radice del
-     repository dichiara la dipendenza "geos"; Visual Studio la scarica e compila
-     alla prima build, aggiunge include/lib e copia le DLL accanto all'eseguibile.
-     Richiede una sola volta:  vcpkg integrate install
-
-  2) GEOS gia' installata: definire la variabile d'ambiente (o la proprieta' MSBuild)
-     GEOS_ROOT con la cartella che contiene include\geos_c.h, lib\geos_c.lib e
-     bin\geos_c.dll (es. un'installazione OSGeo4W: C:\OSGeo4W). In questo caso
-     vcpkg viene disattivato.
+  In alternativa si puo' usare vcpkg (vcpkg.json nella radice) compilando con
+  /p:GeometronUseVcpkg=true : in quel caso include e librerie arrivano da vcpkg.
 -->
 <Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
 
-  <PropertyGroup Label="Vcpkg" Condition="'$(GEOS_ROOT)' == ''">
+  <PropertyGroup>
+    <GeosRoot Condition="'$(GeosRoot)' == ''">z:\libs\GEOS</GeosRoot>
+    <GeometronUseVcpkg Condition="'$(GeometronUseVcpkg)' == ''">false</GeometronUseVcpkg>
+  </PropertyGroup>
+
+  <PropertyGroup Label="Vcpkg" Condition="'$(GeometronUseVcpkg)' == 'true'">
     <VcpkgEnabled>true</VcpkgEnabled>
     <VcpkgEnableManifest>true</VcpkgEnableManifest>
     <VcpkgManifestRoot>$(MSBuildThisFileDirectory)..\</VcpkgManifestRoot>
     <VcpkgInstalledDir>$(MSBuildThisFileDirectory)..\vcpkg_installed\</VcpkgInstalledDir>
   </PropertyGroup>
-  <PropertyGroup Label="Vcpkg" Condition="'$(GEOS_ROOT)' != ''">
+  <PropertyGroup Label="Vcpkg" Condition="'$(GeometronUseVcpkg)' != 'true'">
     <VcpkgEnabled>false</VcpkgEnabled>
     <VcpkgEnableManifest>false</VcpkgEnableManifest>
   </PropertyGroup>
@@ -49,20 +53,6 @@
       <SubSystem>Console</SubSystem>
       <GenerateDebugInformation>true</GenerateDebugInformation>
     </Link>
-  </ItemDefinitionGroup>
-
-  <!-- GEOS da installazione esistente (GEOS_ROOT) -->
-  <ItemDefinitionGroup Condition="'$(GEOS_ROOT)' != ''">
-    <ClCompile>
-      <AdditionalIncludeDirectories>$(GEOS_ROOT)\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
-    </ClCompile>
-    <Link>
-      <AdditionalLibraryDirectories>$(GEOS_ROOT)\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-      <AdditionalDependencies>geos_c.lib;%(AdditionalDependencies)</AdditionalDependencies>
-    </Link>
-    <Lib>
-      <AdditionalLibraryDirectories>$(GEOS_ROOT)\lib;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
-    </Lib>
   </ItemDefinitionGroup>
 
 </Project>

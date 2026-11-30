@@ -1,10 +1,10 @@
 <?xml version="1.0" encoding="utf-8"?>
-<!-- Per gli eseguibili: con GEOS_ROOT copia le DLL di GEOS accanto all'exe
-     (con vcpkg la copia e' automatica). -->
+<!-- Per gli eseguibili: copia le DLL di GEOS ($(GeosRoot)\bin) accanto all'exe, se la
+     cartella esiste. Con vcpkg la copia e' automatica. -->
 <Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
-  <Target Name="GeometronCopyGeosDlls" AfterTargets="Build" Condition="'$(GEOS_ROOT)' != '' And Exists('$(GEOS_ROOT)\bin')">
+  <Target Name="GeometronCopyGeosDlls" AfterTargets="Build" Condition="'$(GeometronUseVcpkg)' != 'true' And Exists('$(GeosRoot)\bin')">
     <ItemGroup>
-      <GeosDll Include="$(GEOS_ROOT)\bin\geos*.dll" />
+      <GeosDll Include="$(GeosRoot)\bin\geos*.dll" />
     </ItemGroup>
     <Copy SourceFiles="@(GeosDll)" DestinationFolder="$(OutDir)" SkipUnchangedFiles="true" />
   </Target>

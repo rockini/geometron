@@ -6,6 +6,7 @@
 #include "../core/geos_context.h"
 #include "../io/shapefile_layer.h"
 
+#include <atomic>
 #include <chrono>
 #include <cstdio>
 #include <stdexcept>
@@ -74,35 +75,56 @@ int SnapCommand::run(const std::vector<std::string>& args, const GlobalOptions& 
     GeosContext ctx;
 
     // 1. Caricamento
-    io::Layer lines_layer = io::load_shapefile(ctx, lines_path);
+    io::Layer lines_layer(ctx);
+    {
+        ProgressReporter pr(global, "lettura linee", 0);
+        lines_layer = io::load_shapefile(ctx, lines_path, pr.callback());
+    }
     print_layer_warnings(lines_path, lines_layer, global);
     if (io::shape_family(lines_layer.shape_type) != io::ShapeFamily::PolyLine)
         throw std::runtime_error(lines_path + ": atteso un layer lineare, trovato " + io::shape_type_name(lines_layer.shape_type));
 
-    io::Layer polys = io::load_shapefile(ctx, polys_path);
+    io::Layer polys(ctx);
+    {
+        ProgressReporter pr(global, "lettura poligoni", 0);
+        polys = io::load_shapefile(ctx, polys_path, pr.callback());
+    }
     print_layer_warnings(polys_path, polys, global);
     if (io::shape_family(polys.shape_type) != io::ShapeFamily::Polygon)
         throw std::runtime_error(polys_path + ": atteso un layer poligonale, trovato " + io::shape_type_name(polys.shape_type));
 
-    const std::vector<algo::SnapLine> lines = algo::extract_lines(ctx, lines_layer);
+    // 2. Indice spaziale delle linee (unico, in sola lettura, condiviso dai thread)
+    const auto t_idx = std::chrono::steady_clock::now();
+    algo::LineIndex index(algo::extract_lines(ctx, lines_layer), tol);
+    size_t line_vertices = 0;
+    for (const auto& l : index.lines()) line_vertices += l.pts.size();
+    verbose_log(global, "[indice linee] %zu linee, %zu vertici, %.2f s\n", index.lines().size(), line_vertices,
+                std::chrono::duration<double>(std::chrono::steady_clock::now() - t_idx).count());
     GEOMETRON_LOG(global, "linee: %zu (da %zu feature), poligoni: %zu, tolleranza: %g\n",
-                  lines.size(), lines_layer.size(), polys.size(), tol);
+                  index.lines().size(), lines_layer.size(), polys.size(), tol);
 
-    // 2. Elaborazione parallela: ogni thread ha il proprio contesto GEOS e il proprio indice.
+    // 3. Elaborazione parallela: ogni thread ha il proprio contesto GEOS.
     const int nthreads = configure_threads(global);
     const int n = static_cast<int>(polys.size());
     std::vector<FeatureResult> results(polys.size());
     algo::SnapStats stats;
     std::string fatal;
+    std::atomic<size_t> done{ 0 };
+    ProgressReporter snap_progress(global, "snap", polys.size());
 
 #pragma omp parallel
     {
         try {
             GeosContext tctx;
-            algo::LineSnapper snapper(tctx, lines, tol);
+            algo::LineSnapper snapper(tctx, index);
             algo::SnapStats local;
+#ifdef _OPENMP
+            const bool reporter_thread = omp_get_thread_num() == 0;
+#else
+            const bool reporter_thread = true;
+#endif
 
-#pragma omp for schedule(dynamic, 8)
+#pragma omp for schedule(dynamic, 4)
             for (int i = 0; i < n; ++i) {
                 FeatureResult& r = results[static_cast<size_t>(i)];
                 try {
@@ -129,6 +151,8 @@ int SnapCommand::run(const std::vector<std::string>& args, const GlobalOptions& 
                 catch (const std::exception& e) {
                     r.error = e.what();
                 }
+                const size_t d = ++done;
+                if (reporter_thread) snap_progress.update(d);
             }
 
 #pragma omp critical(geometron_snap_stats)
@@ -139,12 +163,14 @@ int SnapCommand::run(const std::vector<std::string>& args, const GlobalOptions& 
             fatal = e.what();
         }
     }
+    snap_progress.update(done.load());
+    snap_progress.finish();
     if (!fatal.empty()) {
         for (auto& r : results) if (r.geom) GEOSGeom_destroy_r(ctx, r.geom);
         throw std::runtime_error(fatal);
     }
 
-    // 3. Raccolta risultati (le geometrie create nei thread passano al layer)
+    // 4. Raccolta risultati (le geometrie create nei thread passano al layer)
     size_t changed = 0, invalid = 0, reverted = 0, fixed = 0, errors = 0;
     for (size_t i = 0; i < results.size(); ++i) {
         FeatureResult& r = results[i];
@@ -154,9 +180,11 @@ int SnapCommand::run(const std::vector<std::string>& args, const GlobalOptions& 
         }
         if (r.invalid) {
             ++invalid;
-            if (global.verbose) std::fprintf(stderr, "feature %zu: geometria non valida dopo lo snap%s\n", i + 1,
+            if (global.verbose && invalid <= 20) std::fprintf(stderr, "feature %zu: geometria non valida dopo lo snap%s\n", i + 1,
                                              r.reverted ? " (ripristinata)" : r.fixed ? " (corretta con MakeValid)" : "");
         }
+        if (global.verbose && r.invalid && invalid == 21)
+            std::fprintf(stderr, "... (elenco troncato: usa 'geometron info --check-valid -v' sull'output)\n");
         if (r.reverted) ++reverted;
         if (r.fixed) ++fixed;
         if (r.geom) {
@@ -166,8 +194,11 @@ int SnapCommand::run(const std::vector<std::string>& args, const GlobalOptions& 
         }
     }
 
-    // 4. Salvataggio (attributi, .prj e .cpg dei poligoni preservati)
-    io::save_shapefile(ctx, out_path, polys);
+    // 5. Salvataggio (attributi, .prj e .cpg dei poligoni preservati)
+    {
+        ProgressReporter pr(global, "scrittura", polys.size());
+        io::save_shapefile(ctx, out_path, polys, pr.callback());
+    }
 
     const double secs = std::chrono::duration<double>(std::chrono::steady_clock::now() - t0).count();
     GEOMETRON_LOG(global, "poligoni modificati: %zu su %zu\n", changed, polys.size());

@@ -136,6 +136,7 @@ void ShpReader::open(const std::string& shp_path) {
 void ShpReader::close() {
     shp_.close();
     offsets_.clear();
+    cur_pos_ = -1;
     used_index_ = false;
     type_ = ShapeType::Null;
     bounds_ = Bounds();
@@ -174,6 +175,7 @@ void ShpReader::scan_offsets() {
         offsets_.push_back(pos);
         pos += 8 + len;
     }
+    cur_pos_ = -1;
     used_index_ = false;
 }
 
@@ -182,13 +184,15 @@ void ShpReader::read(size_t i, ShpRecord& rec) {
     rec.clear();
 
     uint8_t rh[8];
-    shp_.seek(offsets_[i]);
+    if (cur_pos_ != offsets_[i]) shp_.seek(offsets_[i]);   // lettura sequenziale: niente seek
+    cur_pos_ = -1;
     shp_.read_exact(rh, 8);
     int64_t len = int64_t(read_i32_be(rh + 4)) * 2;
     if (len < 4 || offsets_[i] + 8 + len > file_size_)
         fail("lunghezza non valida per il record " + std::to_string(i + 1) + " in " + path_);
     buffer_.resize(static_cast<size_t>(len));
     shp_.read_exact(buffer_.data(), buffer_.size());
+    cur_pos_ = offsets_[i] + 8 + len;
 
     try {
         ByteReader r(buffer_.data(), buffer_.size());

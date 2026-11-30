@@ -19,6 +19,7 @@ bool File::open(const std::string& path, const char* mode) {
 #else
     fp_ = std::fopen(path.c_str(), mode);
 #endif
+    if (fp_) std::setvbuf(fp_, nullptr, _IOFBF, 1 << 20);     // buffer da 1 MB: meno chiamate di sistema
     return fp_ != nullptr;
 }
 

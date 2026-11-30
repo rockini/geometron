@@ -2,6 +2,8 @@
 
 #include <algorithm>
 #include <cmath>
+#include <cstddef>
+#include <memory>
 #include <stdexcept>
 
 namespace geometron::algo {
@@ -37,6 +39,7 @@ void remove_consecutive_duplicates(std::vector<Coord>& r, std::vector<char>& loc
     std::vector<Coord> out;
     std::vector<char> lo;
     out.reserve(r.size());
+    lo.reserve(r.size());
     for (size_t i = 0; i < r.size(); ++i) {
         if (!out.empty() && same_xy(out.back(), r[i])) { lo.back() = lo.back() || locked[i]; continue; }
         out.push_back(r[i]);
@@ -79,168 +82,168 @@ GEOSCoordSequence* make_seq(GEOSContextHandle_t ctx, const std::vector<Coord>& p
     return s;
 }
 
-struct PreparedHolder {
-    GEOSContextHandle_t ctx;
-    GEOSGeometry* geom = nullptr;
-    const GEOSPreparedGeometry* prep = nullptr;
-    PreparedHolder(GEOSContextHandle_t c, GEOSGeometry* g) : ctx(c), geom(g) {
-        if (!geom) throw std::runtime_error("GEOS: geometria non valida per la preparazione");
-        prep = GEOSPrepare_r(ctx, geom);
-        if (!prep) { GEOSGeom_destroy_r(ctx, geom); throw std::runtime_error("GEOS: GEOSPrepare fallita"); }
-    }
-    ~PreparedHolder() {
-        if (prep) GEOSPreparedGeom_destroy_r(ctx, prep);
-        if (geom) GEOSGeom_destroy_r(ctx, geom);
-    }
-    PreparedHolder(const PreparedHolder&) = delete;
-    PreparedHolder& operator=(const PreparedHolder&) = delete;
-};
+// Indice dei segmenti di una polilinea (aperta) o di un anello (chiuso).
+// Risponde a "il punto e' entro tolleranza?" e "proiezione piu' vicina" in O(log n).
+class SegmentIndex {
+public:
+    struct Projection {
+        double pos = 0;     // segmento + parametro t in [0,1)
+        double dist = -1;   // distanza (-1 = nessun segmento)
+    };
 
-void tree_collect(void* item, void* userdata) {
-    auto* out = static_cast<std::vector<size_t>*>(userdata);
-    out->push_back(reinterpret_cast<size_t>(item) - 1);
-}
-
-} // namespace
-
-// ------------------------------------------------------------- extract_lines
-
-std::vector<SnapLine> extract_lines(GEOSContextHandle_t ctx, const io::Layer& layer) {
-    std::vector<SnapLine> lines;
-    for (size_t i = 0; i < layer.size(); ++i) {
-        const GEOSGeometry* g = layer.geometry(i);
-        if (!g) continue;
-        const int ng = GEOSGetNumGeometries_r(ctx, g);
-        for (int k = 0; k < ng; ++k) {
-            const GEOSGeometry* part = GEOSGetGeometryN_r(ctx, g, k);
-            const int t = GEOSGeomTypeId_r(ctx, part);
-            if (t != GEOS_LINESTRING && t != GEOS_LINEARRING) continue;
-            SnapLine sl;
-            sl.feature = i;
-            sl.pts = read_seq(ctx, GEOSGeom_getCoordSeq_r(ctx, part));
-            // Vertici consecutivi duplicati non portano informazione
-            std::vector<Coord> clean;
-            for (const auto& c : sl.pts) if (clean.empty() || !same_xy(clean.back(), c)) clean.push_back(c);
-            sl.pts.swap(clean);
-            if (sl.pts.size() < 2) continue;
-            sl.minx = sl.maxx = sl.pts[0].x;
-            sl.miny = sl.maxy = sl.pts[0].y;
-            for (const auto& c : sl.pts) {
-                sl.minx = std::min(sl.minx, c.x); sl.maxx = std::max(sl.maxx, c.x);
-                sl.miny = std::min(sl.miny, c.y); sl.maxy = std::max(sl.maxy, c.y);
-            }
-            lines.push_back(std::move(sl));
+    SegmentIndex(const std::vector<Coord>& pts, bool closed, double tol) : pts_(pts), closed_(closed), tol_(tol) {
+        const size_t n = pts_.size();
+        nseg_ = closed ? n : (n > 0 ? n - 1 : 0);
+        std::vector<Box> boxes(nseg_);
+        for (size_t k = 0; k < nseg_; ++k) {
+            const Coord& a = pts_[k];
+            const Coord& b = pts_[(k + 1) % n];
+            boxes[k] = Box::of_segment(a.x, a.y, b.x, b.y);
         }
+        tree_.build(boxes);
     }
-    return lines;
-}
 
-// --------------------------------------------------------------- LineSnapper
-
-LineSnapper::LineSnapper(GEOSContextHandle_t ctx, const std::vector<SnapLine>& lines, double tolerance)
-    : ctx_(ctx), lines_(lines), tol_(tolerance) {
-    if (!(tol_ > 0)) throw std::invalid_argument("la tolleranza deve essere positiva");
-    tree_ = GEOSSTRtree_create_r(ctx_, 10);
-    if (!tree_) throw std::runtime_error("GEOS: impossibile creare l'STRtree");
-    envelopes_.reserve(lines_.size());
-    for (size_t i = 0; i < lines_.size(); ++i) {
-        const SnapLine& l = lines_[i];
-        // Rettangolo allargato della tolleranza: la query usa l'envelope del poligono.
-        GEOSGeometry* env = GEOSGeom_createRectangle_r(ctx_, l.minx - tol_, l.miny - tol_, l.maxx + tol_, l.maxy + tol_);
-        if (!env) throw std::runtime_error("GEOS: impossibile creare l'envelope");
-        envelopes_.push_back(env);
-        GEOSSTRtree_insert_r(ctx_, tree_, env, reinterpret_cast<void*>(i + 1));
+    bool within(double x, double y) const {
+        bool found = false;
+        const double t2 = tol_ * tol_;
+        const Box q{ x - tol_, y - tol_, x + tol_, y + tol_ };
+        tree_.query(q, [&](size_t k) {
+            if (!found && seg_dist2(k, x, y, nullptr) <= t2) found = true;
+        });
+        return found;
     }
-}
 
-LineSnapper::~LineSnapper() {
-    if (tree_) GEOSSTRtree_destroy_r(ctx_, tree_);
-    for (auto* g : envelopes_) GEOSGeom_destroy_r(ctx_, g);
-}
+    // Proiezione sul segmento piu' vicino. A parita' di distanza vince l'indice minore
+    // (stesso risultato di una scansione lineare, quindi deterministico).
+    Projection project(const Coord& p) const {
+        Projection best;
+        double bd = -1;
+        size_t bk = 0;
+        double bt = 0;
+        auto consider = [&](size_t k) {
+            double t;
+            const double d = seg_dist2(k, p.x, p.y, &t);
+            if (bd < 0 || d < bd || (d == bd && k < bk)) { bd = d; bk = k; bt = t; }
+        };
+        const Box q{ p.x - tol_, p.y - tol_, p.x + tol_, p.y + tol_ };
+        tree_.query(q, consider);
+        if (bd < 0 || bd > tol_ * tol_)                     // nulla entro tolleranza: scansione completa
+            for (size_t k = 0; k < nseg_; ++k) consider(k);
+        if (bd < 0) return best;
+        best.pos = double(bk) + bt;
+        if (closed_ && best.pos >= double(nseg_)) best.pos -= double(nseg_);
+        best.dist = std::sqrt(bd);
+        return best;
+    }
 
-std::vector<size_t> LineSnapper::query(double minx, double miny, double maxx, double maxy) {
-    std::vector<size_t> out;
-    GEOSGeometry* q = GEOSGeom_createRectangle_r(ctx_, minx, miny, maxx, maxy);
-    if (!q) throw std::runtime_error("GEOS: impossibile creare il rettangolo di query");
-    GEOSSTRtree_query_r(ctx_, tree_, q, &tree_collect, &out);
-    GEOSGeom_destroy_r(ctx_, q);
-    std::sort(out.begin(), out.end());      // ordine deterministico, indipendente dall'albero
-    return out;
-}
+    Coord point_at(double pos) const {
+        const size_t n = pts_.size();
+        const size_t k = static_cast<size_t>(std::floor(pos)) % (closed_ ? n : nseg_);
+        const double t = pos - std::floor(pos);
+        const Coord& a = pts_[k];
+        const Coord& b = pts_[(k + 1) % n];
+        return Coord{ a.x + t * (b.x - a.x), a.y + t * (b.y - a.y), 0 };
+    }
 
-GEOSGeometry* LineSnapper::make_linestring(const std::vector<Coord>& pts, bool close) const {
-    GEOSGeometry* g = GEOSGeom_createLineString_r(ctx_, make_seq(ctx_, pts, close, false));
-    if (!g) throw std::runtime_error("GEOS: impossibile creare la linea");
-    return g;
-}
-
-bool LineSnapper::within(const GEOSPreparedGeometry* prep, double x, double y) const {
-    GEOSGeometry* p = GEOSGeom_createPointFromXY_r(ctx_, x, y);
-    if (!p) throw std::runtime_error("GEOS: impossibile creare il punto");
-    char r = GEOSPreparedDistanceWithin_r(ctx_, prep, p, tol_);
-    GEOSGeom_destroy_r(ctx_, p);
-    if (r == 2) throw std::runtime_error("GEOS: errore in GEOSPreparedDistanceWithin");
-    return r == 1;
-}
-
-LineSnapper::Projection LineSnapper::project(const std::vector<Coord>& ring, const Coord& p) const {
-    // Anello aperto di m vertici: il segmento k va da ring[k] a ring[(k+1)%m].
-    const size_t m = ring.size();
-    Projection best{ 0.0, -1.0 };
-    for (size_t k = 0; k < m; ++k) {
-        const Coord& a = ring[k];
-        const Coord& b = ring[(k + 1) % m];
+private:
+    double seg_dist2(size_t k, double x, double y, double* tout) const {
+        const Coord& a = pts_[k];
+        const Coord& b = pts_[(k + 1) % pts_.size()];
         const double dx = b.x - a.x, dy = b.y - a.y;
         const double len2 = dx * dx + dy * dy;
         double t = 0;
-        if (len2 > 0) t = std::clamp(((p.x - a.x) * dx + (p.y - a.y) * dy) / len2, 0.0, 1.0);
-        const double qx = a.x + t * dx - p.x, qy = a.y + t * dy - p.y;
-        const double d = qx * qx + qy * qy;
-        if (best.dist < 0 || d < best.dist) {
-            double pos = double(k) + t;
-            if (pos >= double(m)) pos -= double(m);
-            best = Projection{ pos, d };
-        }
+        if (len2 > 0) t = std::clamp(((x - a.x) * dx + (y - a.y) * dy) / len2, 0.0, 1.0);
+        if (t >= 1.0 && closed_) t = 1.0;
+        if (tout) *tout = t;
+        const double qx = a.x + t * dx - x, qy = a.y + t * dy - y;
+        return qx * qx + qy * qy;
     }
-    best.dist = std::sqrt(best.dist);
-    return best;
-}
 
-double LineSnapper::arc_length(const std::vector<Coord>& ring, double from, double to) const {
-    // Lunghezza lungo l'anello (verso crescente) dalla posizione from alla posizione to.
+    const std::vector<Coord>& pts_;
+    bool closed_;
+    double tol_;
+    size_t nseg_ = 0;
+    BoxTree tree_;
+};
+
+// Lunghezza lungo l'anello (verso crescente) dalla posizione from alla posizione to.
+double arc_length(const std::vector<Coord>& ring, double from, double to) {
     const size_t m = ring.size();
-    auto seg_len = [&](size_t k) { return std::sqrt(dist2(ring[k], ring[(k + 1) % m])); };
+    const double dm = double(m);
+    auto seg_len = [&](size_t k) { return std::sqrt(dist2(ring[k % m], ring[(k + 1) % m])); };
     double d = to - from;
-    if (d < 0) d += double(m);
-    double len = 0;
-    double pos = from;
-    double remaining = d;
-    while (remaining > 1e-15) {
-        size_t k = static_cast<size_t>(std::floor(pos)) % m;
-        double t0 = pos - std::floor(pos);
-        double step = std::min(1.0 - t0, remaining);
-        len += step * seg_len(k);
-        remaining -= step;
-        pos += step;
-        if (pos >= double(m)) pos -= double(m);
-    }
+    if (d < 0) d += dm;
+    const size_t k0 = static_cast<size_t>(std::floor(from));
+    const double t0 = from - std::floor(from);
+    const double end = from + d;
+    const size_t k1 = static_cast<size_t>(std::floor(end));
+    const double t1 = end - std::floor(end);
+    if (k0 == k1) return (t1 - t0) * seg_len(k0);
+    double len = (1.0 - t0) * seg_len(k0);
+    for (size_t k = k0 + 1; k < k1; ++k) len += seg_len(k);
+    len += t1 * seg_len(k1);
     return len;
 }
 
-bool LineSnapper::apply_run(std::vector<Coord>& ring, std::vector<char>& locked, const std::vector<Coord>& run, SnapStats& stats) {
+// Sostituisce un tratto dell'anello con il run. ring_idx deve indicizzare ring.
+bool apply_run(std::vector<Coord>& ring, std::vector<char>& locked, const SegmentIndex& ring_idx,
+               std::vector<Coord> run, double tol, SnapStats& stats) {
     const size_t m = ring.size();
     if (m < 3 || run.size() < 2) return false;
     const double dm = double(m);
 
-    const Projection pa = project(ring, run.front());
-    const Projection pb = project(ring, run.back());
+    // Proiezioni dei vertici del run sull'anello. Dalle estremita' si tolgono i vertici
+    // che "sforano" oltre la fine del tratto in comune (tipicamente una linea che prosegue
+    // oltre un angolo del poligono): per questi vertici la proiezione sull'anello quasi non
+    // avanza, mentre lungo un tratto in comune avanza circa quanto il segmento della linea.
+    std::vector<SegmentIndex::Projection> proj(run.size());
+    for (size_t i = 0; i < run.size(); ++i) proj[i] = ring_idx.project(run[i]);
+    auto progress = [&](size_t i, size_t j) {          // avanzamento lungo l'anello tra le proiezioni
+        double d = proj[j].pos - proj[i].pos;
+        if (d < 0) d += dm;
+        return d <= dm / 2 ? arc_length(ring, proj[i].pos, proj[j].pos) : arc_length(ring, proj[j].pos, proj[i].pos);
+    };
+    // Un vertice finale "sfora" se la sua proiezione quasi non avanza rispetto al vicino,
+    // oppure se cade all'interno di un segmento dell'anello con direzione molto diversa
+    // (> 60 gradi) da quella del segmento della linea: e' il caso di una linea che prosegue
+    // oltre un angolo del poligono e si proietta sul lato successivo.
+    auto overshoots = [&](size_t inner, size_t outer) {
+        const double seg = std::sqrt(dist2(run[inner], run[outer]));
+        if (seg <= 0) return true;
+        if (progress(inner, outer) < 0.5 * seg) return true;
+        const double pos = proj[outer].pos;
+        const size_t k = static_cast<size_t>(std::floor(pos)) % m;
+        const double t = pos - std::floor(pos);
+        if (t > 1e-9 && t < 1.0 - 1e-9) {
+            const Coord& a = ring[k];
+            const Coord& c = ring[(k + 1) % m];
+            const double rx = c.x - a.x, ry = c.y - a.y;
+            const double rl = std::sqrt(rx * rx + ry * ry);
+            const double lx = run[outer].x - run[inner].x, ly = run[outer].y - run[inner].y;
+            // ...ma solo se il vertice interno puo' fare da nodo d'angolo, cioe' e' entro
+            // tolleranza da un estremo di quel segmento (altrimenti il vertice finale e'
+            // l'unico rappresentante dell'angolo e va tenuto).
+            const bool inner_at_corner = dist2(run[inner], a) <= tol * tol || dist2(run[inner], c) <= tol * tol;
+            if (rl > 0 && inner_at_corner && std::fabs(rx * lx + ry * ly) < 0.5 * rl * seg) return true;
+        }
+        return false;
+    };
+    size_t b = 0, e = run.size();
+    while (e - b >= 2 && overshoots(e - 2, e - 1)) --e;
+    while (e - b >= 2 && overshoots(b + 1, b)) ++b;
+    if (e - b < 2) { ++stats.stretches_rejected; return false; }
+    if (b > 0 || e < run.size()) {
+        run = std::vector<Coord>(run.begin() + static_cast<std::ptrdiff_t>(b), run.begin() + static_cast<std::ptrdiff_t>(e));
+        proj = std::vector<SegmentIndex::Projection>(proj.begin() + static_cast<std::ptrdiff_t>(b), proj.begin() + static_cast<std::ptrdiff_t>(e));
+    }
+    const SegmentIndex::Projection pa = proj.front();
+    const SegmentIndex::Projection pb = proj.back();
+    if (pa.dist < 0 || pb.dist < 0) { ++stats.stretches_rejected; return false; }
+
     const double run_len = polyline_length(run);
+    const SegmentIndex run_idx(run, false, tol);
 
-    PreparedHolder run_geom(ctx_, make_linestring(run, false));
-
-    // Distanza ciclica (verso crescente) dalla posizione 'from' al vertice v.
     auto cyc = [&](double from, size_t v) { double d = double(v) - from; if (d < 0) d += dm; return d; };
-
     auto in_run = [&](const Coord& c) {
         for (const auto& r : run) if (same_xy(r, c)) return true;
         return false;
@@ -262,31 +265,40 @@ bool LineSnapper::apply_run(std::vector<Coord>& ring, std::vector<char>& locked,
         double d = to - from;
         if (d < 0) d += dm;
         if (d <= 0) return c;                           // estremi coincidenti: arco ambiguo
-        const double alen = arc_length(ring, from, to);
-        if (alen > 3.0 * run_len + 4.0 * tol_) return c; // arco troppo lungo per corrispondere al run
 
+        // Vertici dell'arco (estremi inclusi), visitati in ordine: costo O(lunghezza arco).
+        const size_t first = static_cast<size_t>(std::ceil(from)) % m;
         for (size_t k = 0; k < m; ++k) {
-            const size_t v = (static_cast<size_t>(std::ceil(from)) + k) % m;
+            const size_t v = (first + k) % m;
             const double dv = cyc(from, v);
-            if (dv <= d) c.arc.push_back(v);            // estremi inclusi
+            if (dv > d) break;
+            c.arc.push_back(v);
         }
-        std::sort(c.arc.begin(), c.arc.end(), [&](size_t a, size_t b) { return cyc(from, a) < cyc(from, b); });
 
-        // Vertici bloccati (inseriti da un'altra linea) agli estremi dell'arco: restano
-        // nell'anello e il nuovo tratto si collega a loro (linee che non condividono
-        // esattamente il nodo). Un vertice bloccato all'interno invece invalida l'arco.
-        size_t b = 0, e = c.arc.size();
-        while (b < e && locked[c.arc[b]] && !in_run(ring[c.arc[b]])) ++b;
-        while (e > b && locked[c.arc[e - 1]] && !in_run(ring[c.arc[e - 1]])) --e;
-        for (size_t i = b; i < e; ++i) {
+        // Vertici bloccati (inseriti da un'altra linea):
+        //  - se sono entro 2 x tolleranza da un estremo del run (il nodo dove le due linee si
+        //    incontrano, es. un vertice della prima linea che sfora oltre l'angolo) possono
+        //    essere sostituiti;
+        //  - altrimenti, se stanno agli estremi dell'arco restano nell'anello e il nuovo
+        //    tratto si collega a loro (linee che non condividono esattamente il nodo);
+        //  - un vertice bloccato non sostituibile all'interno dell'arco lo invalida.
+        auto blocking = [&](size_t v) {
+            if (!locked[v] || in_run(ring[v])) return false;
+            const double t2 = 4.0 * tol * tol;     // entro 2 x tolleranza dal nodo
+            return !(dist2(ring[v], run.front()) <= t2 || dist2(ring[v], run.back()) <= t2);
+        };
+        size_t ab = 0, ae = c.arc.size();
+        while (ab < ae && blocking(c.arc[ab])) ++ab;
+        while (ae > ab && blocking(c.arc[ae - 1])) --ae;
+        for (size_t i = ab; i < ae; ++i) {
             const size_t v = c.arc[i];
-            if (locked[v] && !in_run(ring[v])) return c;
-            if (!within(run_geom.prep, ring[v].x, ring[v].y)) return c;
+            if (blocking(v)) return c;
+            if (!run_idx.within(ring[v].x, ring[v].y)) return c;   // vale anche per i bloccati sostituibili
         }
-        c.core_begin = b;
-        c.core_end = e;
+        c.core_begin = ab;
+        c.core_end = ae;
         c.valid = true;
-        c.score = std::fabs(alen - run_len);
+        c.score = std::fabs(arc_length(ring, from, to) - run_len);
         return c;
     };
 
@@ -319,7 +331,7 @@ bool LineSnapper::apply_run(std::vector<Coord>& ring, std::vector<char>& locked,
     size_t kb = 0, ke = kept.size();
     auto absorbable = [&](size_t v, const Coord& end) {
         if (same_xy(ring[v], end)) return true;
-        return !locked[v] && dist2(ring[v], end) <= tol_ * tol_;
+        return !locked[v] && dist2(ring[v], end) <= tol * tol;
     };
     while (ke - kb > 1 && absorbable(kept[kb], q.back())) ++kb;
     while (ke - kb > 1 && absorbable(kept[ke - 1], q.front())) --ke;
@@ -327,6 +339,7 @@ bool LineSnapper::apply_run(std::vector<Coord>& ring, std::vector<char>& locked,
     std::vector<Coord> out;
     std::vector<char> out_locked;
     out.reserve((ke - kb) + q.size());
+    out_locked.reserve((ke - kb) + q.size());
     for (size_t i = kb; i < ke; ++i) { out.push_back(ring[kept[i]]); out_locked.push_back(locked[kept[i]]); }
     for (const auto& c : q) { out.push_back(c); out_locked.push_back(1); }
     remove_consecutive_duplicates(out, out_locked);
@@ -339,7 +352,78 @@ bool LineSnapper::apply_run(std::vector<Coord>& ring, std::vector<char>& locked,
     return true;
 }
 
-bool LineSnapper::snap_ring(std::vector<Coord>& closed_ring, const std::vector<size_t>& candidates, SnapStats& stats) {
+} // namespace
+
+// ------------------------------------------------------------- extract_lines
+
+std::vector<SnapLine> extract_lines(GEOSContextHandle_t ctx, const io::Layer& layer) {
+    std::vector<SnapLine> lines;
+    for (size_t i = 0; i < layer.size(); ++i) {
+        const GEOSGeometry* g = layer.geometry(i);
+        if (!g) continue;
+        const int ng = GEOSGetNumGeometries_r(ctx, g);
+        for (int k = 0; k < ng; ++k) {
+            const GEOSGeometry* part = GEOSGetGeometryN_r(ctx, g, k);
+            const int t = GEOSGeomTypeId_r(ctx, part);
+            if (t != GEOS_LINESTRING && t != GEOS_LINEARRING) continue;
+            SnapLine sl;
+            sl.feature = i;
+            sl.pts = read_seq(ctx, GEOSGeom_getCoordSeq_r(ctx, part));
+            // Vertici consecutivi duplicati non portano informazione
+            std::vector<Coord> clean;
+            clean.reserve(sl.pts.size());
+            for (const auto& c : sl.pts) if (clean.empty() || !same_xy(clean.back(), c)) clean.push_back(c);
+            sl.pts.swap(clean);
+            if (sl.pts.size() < 2) continue;
+            sl.minx = sl.maxx = sl.pts[0].x;
+            sl.miny = sl.maxy = sl.pts[0].y;
+            for (const auto& c : sl.pts) {
+                sl.minx = std::min(sl.minx, c.x); sl.maxx = std::max(sl.maxx, c.x);
+                sl.miny = std::min(sl.miny, c.y); sl.maxy = std::max(sl.maxy, c.y);
+            }
+            lines.push_back(std::move(sl));
+        }
+    }
+    return lines;
+}
+
+// ----------------------------------------------------------------- LineIndex
+
+LineIndex::LineIndex(std::vector<SnapLine> lines, double tolerance) : lines_(std::move(lines)), tol_(tolerance) {
+    if (!(tol_ > 0)) throw std::invalid_argument("la tolleranza deve essere positiva");
+    std::vector<Box> boxes;
+    for (size_t li = 0; li < lines_.size(); ++li) {
+        const auto& p = lines_[li].pts;
+        for (size_t first = 0; first + 1 < p.size(); first += kChunkSegments) {
+            const size_t last = std::min(p.size() - 1, first + kChunkSegments);
+            Box b{ p[first].x, p[first].y, p[first].x, p[first].y };
+            for (size_t k = first + 1; k <= last; ++k) b.include(Box{ p[k].x, p[k].y, p[k].x, p[k].y });
+            boxes.push_back(b.expanded(tol_));
+            chunks_.push_back(Chunk{ li, first, last });
+        }
+    }
+    tree_.build(boxes);
+}
+
+std::vector<LineIndex::Hit> LineIndex::query(const Box& box) const {
+    std::vector<size_t> ids;
+    tree_.query(box, [&](size_t i) { ids.push_back(i); });
+    std::sort(ids.begin(), ids.end());      // i pezzi sono creati in ordine (linea, vertice)
+    std::vector<Hit> hits;
+    for (size_t i : ids) {
+        const Chunk& c = chunks_[i];
+        if (!hits.empty() && hits.back().line == c.line && hits.back().last >= c.first) hits.back().last = c.last;
+        else hits.push_back(Hit{ c.line, c.first, c.last });
+    }
+    return hits;
+}
+
+// --------------------------------------------------------------- LineSnapper
+
+LineSnapper::LineSnapper(GEOSContextHandle_t ctx, const LineIndex& index)
+    : ctx_(ctx), index_(index), tol_(index.tolerance()) {}
+
+bool LineSnapper::snap_ring(std::vector<Coord>& closed_ring, SnapStats& stats) {
     if (closed_ring.size() < 4) return false;
     std::vector<Coord> ring(closed_ring.begin(), closed_ring.end() - 1);   // anello aperto
     std::vector<char> locked(ring.size(), 0);
@@ -347,56 +431,64 @@ bool LineSnapper::snap_ring(std::vector<Coord>& closed_ring, const std::vector<s
     if (ring.size() < 3) return false;
     const double orig_area = signed_area2(ring);
 
-    double rminx = ring[0].x, rmaxx = ring[0].x, rminy = ring[0].y, rmaxy = ring[0].y;
-    for (const auto& c : ring) {
-        rminx = std::min(rminx, c.x); rmaxx = std::max(rmaxx, c.x);
-        rminy = std::min(rminy, c.y); rmaxy = std::max(rmaxy, c.y);
-    }
+    Box rbox{ ring[0].x, ring[0].y, ring[0].x, ring[0].y };
+    for (const auto& c : ring) rbox.include(Box{ c.x, c.y, c.x, c.y });
+    const std::vector<LineIndex::Hit> hits = index_.query(rbox.expanded(tol_));
+    if (hits.empty()) return false;
 
+    const auto& lines = index_.lines();
     bool changed = false;
-    for (size_t li : candidates) {
-        const SnapLine& line = lines_[li];
-        if (line.minx > rmaxx + tol_ || line.maxx < rminx - tol_ || line.miny > rmaxy + tol_ || line.maxy < rminy - tol_)
-            continue;
-        const std::vector<Coord>& L = line.pts;
+    std::unique_ptr<SegmentIndex> ring_idx(new SegmentIndex(ring, true, tol_));
+
+    size_t h = 0;
+    while (h < hits.size()) {
+        const size_t li = hits[h].line;
+        size_t h_end = h;
+        while (h_end < hits.size() && hits[h_end].line == li) ++h_end;
+        const std::vector<Coord>& L = lines[li].pts;
         const size_t n = L.size();
 
-        PreparedHolder ring_geom(ctx_, make_linestring(ring, true));
-
-        // 1. vertici della linea vicini all'anello
+        // 1. vertici della linea vicini all'anello (solo nei pezzi candidati)
         std::vector<char> near_v(n, 0);
         bool any = false;
-        for (size_t k = 0; k < n; ++k) { near_v[k] = within(ring_geom.prep, L[k].x, L[k].y); any = any || near_v[k]; }
-        if (!any) continue;
+        for (size_t k = h; k < h_end; ++k)
+            for (size_t v = hits[k].first; v <= hits[k].last; ++v)
+                if (!near_v[v] && rbox.expanded(tol_).intersects(Box{ L[v].x, L[v].y, L[v].x, L[v].y }) &&
+                    ring_idx->within(L[v].x, L[v].y)) { near_v[v] = 1; any = true; }
+        if (!any) { h = h_end; continue; }
 
         // 2. segmenti della linea interamente entro tolleranza (campionati)
         std::vector<char> seg_ok(n - 1, 0);
+        bool all_ok = true;
         for (size_t k = 0; k + 1 < n; ++k) {
-            if (!near_v[k] || !near_v[k + 1]) continue;
+            if (!near_v[k] || !near_v[k + 1]) { all_ok = false; continue; }
             const double len = std::sqrt(dist2(L[k], L[k + 1]));
             const int samples = std::clamp(static_cast<int>(std::ceil(len / tol_)), 1, 64);
             bool ok = true;
             for (int s = 1; s <= samples && ok; ++s) {
                 const double t = double(s) / double(samples + 1);
-                ok = within(ring_geom.prep, L[k].x + t * (L[k + 1].x - L[k].x), L[k].y + t * (L[k + 1].y - L[k].y));
+                ok = ring_idx->within(L[k].x + t * (L[k + 1].x - L[k].x), L[k].y + t * (L[k + 1].y - L[k].y));
             }
             seg_ok[k] = ok;
+            all_ok = all_ok && ok;
         }
 
         // Caso speciale: linea chiusa che ricalca tutto l'anello
         const bool closed_line = n >= 4 && same_xy(L.front(), L.back());
-        if (closed_line && std::all_of(seg_ok.begin(), seg_ok.end(), [](char c) { return c != 0; })) {
-            PreparedHolder line_geom(ctx_, make_linestring(L, false));
+        if (closed_line && all_ok) {
+            const SegmentIndex line_idx(L, false, tol_);
             bool all_ring_near = true;
-            for (const auto& c : ring) if (!within(line_geom.prep, c.x, c.y)) { all_ring_near = false; break; }
+            for (const auto& c : ring) if (!line_idx.within(c.x, c.y)) { all_ring_near = false; break; }
             if (all_ring_near) {
                 std::vector<Coord> nr(L.begin(), L.end() - 1);
                 if ((signed_area2(nr) > 0) != (orig_area > 0)) std::reverse(nr.begin(), nr.end());
                 ring.swap(nr);
                 locked.assign(ring.size(), 1);
+                ring_idx.reset(new SegmentIndex(ring, true, tol_));
                 ++stats.stretches_replaced;
                 stats.vertices_inserted += ring.size();
                 changed = true;
+                h = h_end;
                 continue;
             }
         }
@@ -408,9 +500,13 @@ bool LineSnapper::snap_ring(std::vector<Coord>& closed_ring, const std::vector<s
             size_t j = k;
             while (j + 1 < n && seg_ok[j]) ++j;          // run dal vertice k al vertice j
             std::vector<Coord> run(L.begin() + static_cast<std::ptrdiff_t>(k), L.begin() + static_cast<std::ptrdiff_t>(j) + 1);
-            if (apply_run(ring, locked, run, stats)) changed = true;
+            if (apply_run(ring, locked, *ring_idx, std::move(run), tol_, stats)) {
+                changed = true;
+                ring_idx.reset(new SegmentIndex(ring, true, tol_));    // l'anello e' cambiato
+            }
             k = j;
         }
+        h = h_end;
     }
 
     if (!changed) return false;
@@ -428,13 +524,12 @@ GEOSGeometry* LineSnapper::snap(const GEOSGeometry* polygonal, SnapStats& stats)
     if (type != GEOS_POLYGON && type != GEOS_MULTIPOLYGON) return nullptr;
     const bool has_z = GEOSHasZ_r(ctx_, polygonal) == 1;
 
-    // Envelope del poligono allargato della tolleranza -> linee candidate
+    // Envelope del poligono allargato della tolleranza: se nessuna linea e' vicina, si esce subito.
     double minx, miny, maxx, maxy;
     if (!GEOSGeom_getXMin_r(ctx_, polygonal, &minx) || !GEOSGeom_getYMin_r(ctx_, polygonal, &miny) ||
         !GEOSGeom_getXMax_r(ctx_, polygonal, &maxx) || !GEOSGeom_getYMax_r(ctx_, polygonal, &maxy))
         return nullptr;
-    const std::vector<size_t> cands = query(minx - tol_, miny - tol_, maxx + tol_, maxy + tol_);
-    if (cands.empty()) return nullptr;
+    if (index_.query(Box{ minx, miny, maxx, maxy }.expanded(tol_)).empty()) return nullptr;
 
     // Anelli di ogni poligono: [0] esterno, [1..] buchi
     std::vector<std::vector<std::vector<Coord>>> polys;
@@ -446,10 +541,10 @@ GEOSGeometry* LineSnapper::snap(const GEOSGeometry* polygonal, SnapStats& stats)
         std::vector<std::vector<Coord>> rings;
         rings.push_back(read_seq(ctx_, GEOSGeom_getCoordSeq_r(ctx_, GEOSGetExteriorRing_r(ctx_, poly))));
         const int nh = GEOSGetNumInteriorRings_r(ctx_, poly);
-        for (int h = 0; h < nh; ++h)
-            rings.push_back(read_seq(ctx_, GEOSGeom_getCoordSeq_r(ctx_, GEOSGetInteriorRingN_r(ctx_, poly, h))));
+        for (int hh = 0; hh < nh; ++hh)
+            rings.push_back(read_seq(ctx_, GEOSGeom_getCoordSeq_r(ctx_, GEOSGetInteriorRingN_r(ctx_, poly, hh))));
         for (auto& r : rings)
-            if (snap_ring(r, cands, stats)) changed = true;
+            if (snap_ring(r, stats)) changed = true;
         polys.push_back(std::move(rings));
     }
     if (!changed) return nullptr;
@@ -461,8 +556,8 @@ GEOSGeometry* LineSnapper::snap(const GEOSGeometry* polygonal, SnapStats& stats)
             GEOSGeometry* shell = GEOSGeom_createLinearRing_r(ctx_, make_seq(ctx_, rings[0], true, has_z));
             if (!shell) throw std::runtime_error("GEOS: impossibile creare l'anello esterno");
             std::vector<GEOSGeometry*> holes;
-            for (size_t h = 1; h < rings.size(); ++h) {
-                GEOSGeometry* hr = GEOSGeom_createLinearRing_r(ctx_, make_seq(ctx_, rings[h], true, has_z));
+            for (size_t hh = 1; hh < rings.size(); ++hh) {
+                GEOSGeometry* hr = GEOSGeom_createLinearRing_r(ctx_, make_seq(ctx_, rings[hh], true, has_z));
                 if (!hr) {
                     for (auto* x : holes) GEOSGeom_destroy_r(ctx_, x);
                     GEOSGeom_destroy_r(ctx_, shell);

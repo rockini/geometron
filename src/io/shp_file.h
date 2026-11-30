@@ -87,6 +87,7 @@ private:
     bool used_index_ = false;
     std::vector<int64_t> offsets_;      // offset in byte dell'header del record
     std::vector<uint8_t> buffer_;
+    int64_t cur_pos_ = -1;              // posizione corrente nel .shp (evita seek inutili)
 };
 
 class ShpWriter {

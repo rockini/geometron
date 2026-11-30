@@ -21,6 +21,7 @@
 
 #include <geos_c.h>
 
+#include <functional>
 #include <string>
 #include <vector>
 
@@ -62,13 +63,17 @@ private:
     std::vector<GEOSGeometry*> geoms_;
 };
 
+// Callback di avanzamento: (elementi elaborati, totale). Chiamata periodicamente.
+using ProgressFn = std::function<void(size_t done, size_t total)>;
+
 // Carica uno shapefile (.shp + .shx opzionale + .dbf opzionale + .prj/.cpg).
 // Lancia std::runtime_error.
-Layer load_shapefile(GEOSContextHandle_t ctx, const std::string& shp_path);
+Layer load_shapefile(GEOSContextHandle_t ctx, const std::string& shp_path, const ProgressFn& progress = ProgressFn());
 
 // Salva un layer. Il tipo scritto e' quello 2D/Z della famiglia di layer.shape_type.
 // Scrive .shp, .shx, .dbf e (se presenti) .prj e .cpg. Lancia std::runtime_error.
-void save_shapefile(GEOSContextHandle_t ctx, const std::string& shp_path, const Layer& layer);
+void save_shapefile(GEOSContextHandle_t ctx, const std::string& shp_path, const Layer& layer,
+                    const ProgressFn& progress = ProgressFn());
 
 // Conversioni singole (utili anche ai comandi).
 // Ritorna nullptr per i record Null o privi di parti valide; aggiunge avvisi in warnings.

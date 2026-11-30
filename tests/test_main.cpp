@@ -226,8 +226,8 @@ static void test_snap_square_edge() {
     // Quadrato con il lato inferiore leggermente "sporco"
     GEOSGeometry* poly = wkt(ctx, "POLYGON ((0.02 -0.03, 4.9 0.05, 10.01 0.02, 10 10, 0 10, 0.02 -0.03))");
     const std::vector<Coord> line_pts = { {-0.05, 0.01, 0}, {2.5, 0.04, 0}, {5, -0.02, 0}, {7.5, 0.01, 0}, {10.04, -0.03, 0} };
-    std::vector<algo::SnapLine> lines = { make_line(line_pts) };
-    algo::LineSnapper snapper(ctx, lines, 0.2);
+    algo::LineIndex index({ make_line(line_pts) }, 0.2);
+    algo::LineSnapper snapper(ctx, index);
     algo::SnapStats st;
     GEOSGeometry* out = snapper.snap(poly, st);
     CHECK(out != nullptr);
@@ -249,8 +249,8 @@ static void test_snap_shared_boundary() {
     GEOSGeometry* a = wkt(ctx, "POLYGON ((0 0, 5.03 0, 4.97 5, 5.02 10, 0 10, 0 0))");
     GEOSGeometry* b = wkt(ctx, "POLYGON ((4.98 0, 10 0, 10 10, 4.99 10, 5.04 6, 4.96 2, 4.98 0))");
     const std::vector<Coord> border = { {5, 0, 0}, {5.01, 2.5, 0}, {4.99, 5, 0}, {5, 7.5, 0}, {5, 10, 0} };
-    std::vector<algo::SnapLine> lines = { make_line(border) };
-    algo::LineSnapper snapper(ctx, lines, 0.1);
+    algo::LineIndex index({ make_line(border) }, 0.1);
+    algo::LineSnapper snapper(ctx, index);
     algo::SnapStats st;
     GEOSGeometry* oa = snapper.snap(a, st);
     GEOSGeometry* ob = snapper.snap(b, st);
@@ -285,8 +285,8 @@ static void test_snap_partial_and_far() {
     const std::vector<Coord> pts = { {2, 10.05, 0}, {4, 9.97, 0}, {6, 10.02, 0}, {7, 12, 0}, {8, 15, 0} };
     // Linea lontana
     const std::vector<Coord> far = { {20, 20, 0}, {30, 30, 0} };
-    std::vector<algo::SnapLine> lines = { make_line(pts), make_line(far) };
-    algo::LineSnapper snapper(ctx, lines, 0.1);
+    algo::LineIndex index({ make_line(pts), make_line(far) }, 0.1);
+    algo::LineSnapper snapper(ctx, index);
     algo::SnapStats st;
     GEOSGeometry* out = snapper.snap(poly, st);
     CHECK(out != nullptr);
@@ -314,8 +314,8 @@ static void test_snap_two_lines_corner_and_hole() {
     const std::vector<Coord> bottom = { {0, 0, 0}, {5, 0.01, 0}, {10, 0, 0} };
     const std::vector<Coord> right = { {10, 0, 0}, {10.01, 5, 0}, {10, 10, 0} };
     const std::vector<Coord> hole = { {3, 3, 0}, {6, 3, 0}, {6, 6, 0}, {4.5, 6.02, 0}, {3, 6, 0}, {3, 3, 0} };
-    std::vector<algo::SnapLine> lines = { make_line(bottom), make_line(right), make_line(hole) };
-    algo::LineSnapper snapper(ctx, lines, 0.1);
+    algo::LineIndex index({ make_line(bottom), make_line(right), make_line(hole) }, 0.1);
+    algo::LineSnapper snapper(ctx, index);
     algo::SnapStats st;
     GEOSGeometry* out = snapper.snap(poly, st);
     CHECK(out != nullptr);
@@ -330,6 +330,61 @@ static void test_snap_two_lines_corner_and_hole() {
         GEOSGeom_destroy_r(ctx, out);
     }
     GEOSGeom_destroy_r(ctx, poly);
+}
+
+// Griglia 3x3 di poligoni con lati fitti e "sporchi"; le linee di riferimento attraversano
+// tutta la griglia e proseguono oltre gli angoli dei poligoni (caso tipico dei dati reali).
+static void test_snap_grid_lines_through_corners() {
+    GeosContext ctx;
+    const int N = 3, K = 40;
+    const double S = 10;
+    auto jit = [&](double a, double b) { return 0.4 * S / K * std::sin(a * 12.9898 + b * 78.233); };
+    auto vx = [&](int i, int k) { double y = k * S / K; return Coord{ i * S + ((i > 0 && i < N && k % K) ? 0.1 * S / K * std::sin(y) : 0), y, 0 }; };
+    auto hy = [&](int j, int k) { double x = k * S / K; return Coord{ x, j * S + ((j > 0 && j < N && k % K) ? 0.1 * S / K * std::cos(x) : 0), 0 }; };
+
+    std::vector<algo::SnapLine> lines;
+    for (int i = 1; i < N; ++i) {
+        std::vector<Coord> v, h;
+        for (int k = 0; k <= K * N; ++k) { v.push_back(vx(i, k)); h.push_back(hy(i, k)); }
+        lines.push_back(make_line(v));
+        lines.push_back(make_line(h));
+    }
+    algo::LineIndex index(lines, 2.0 * S / K);     // tolleranza = 5 x rumore dei lati
+    algo::LineSnapper snapper(ctx, index);
+    algo::SnapStats st;
+
+    std::vector<GEOSGeometry*> out;
+    for (int r = 0; r < N; ++r) {
+        for (int c = 0; c < N; ++c) {
+            std::vector<Coord> ring;
+            auto add = [&](Coord p, bool j) { if (j) { const double x = p.x; p.x += jit(p.x, p.y); p.y += jit(p.y, x); } ring.push_back(p); };
+            for (int k = 0; k < K; ++k) add(hy(r, c * K + k), r > 0 && k > 0);
+            for (int k = 0; k < K; ++k) add(vx(c + 1, r * K + k), c + 1 < N && k > 0);
+            for (int k = K; k > 0; --k) add(hy(r + 1, c * K + k), r + 1 < N && k < K);
+            for (int k = K; k > 0; --k) add(vx(c, r * K + k), c > 0 && k < K);
+            ring.push_back(ring.front());
+            std::vector<double> buf;
+            for (auto& p : ring) { buf.push_back(p.x); buf.push_back(p.y); }
+            GEOSGeometry* poly = GEOSGeom_createPolygon_r(ctx, GEOSGeom_createLinearRing_r(ctx,
+                GEOSCoordSeq_copyFromBuffer_r(ctx, buf.data(), static_cast<unsigned>(ring.size()), 0, 0)), nullptr, 0);
+            GEOSGeometry* g = snapper.snap(poly, st);
+            out.push_back(g ? g : GEOSGeom_clone_r(ctx, poly));
+            GEOSGeom_destroy_r(ctx, poly);
+        }
+    }
+    CHECK(st.stretches_rejected == 0);
+    CHECK(st.stretches_replaced == size_t(2 * N * (N - 1) * 2));    // ogni lato interno, da entrambe le parti
+    double sum = 0;
+    for (auto* g : out) { CHECK(GEOSisValid_r(ctx, g) == 1); double a = 0; GEOSArea_r(ctx, g, &a); sum += a; }
+    GEOSGeometry* gc = GEOSGeom_createCollection_r(ctx, GEOS_GEOMETRYCOLLECTION, out.data(), static_cast<unsigned>(out.size()));
+    GEOSGeometry* u = GEOSUnaryUnion_r(ctx, gc);
+    double ua = 0;
+    GEOSArea_r(ctx, u, &ua);
+    CHECK(std::fabs(sum - ua) < 1e-9);                      // nessuna sovrapposizione
+    CHECK(GEOSGeomTypeId_r(ctx, u) == GEOS_POLYGON);
+    CHECK(GEOSGetNumInteriorRings_r(ctx, u) == 0);          // nessun buco tra i poligoni
+    GEOSGeom_destroy_r(ctx, u);
+    GEOSGeom_destroy_r(ctx, gc);
 }
 
 // Genera un set di dati di esempio: griglia 3x2 di particelle con confini interni
@@ -452,6 +507,7 @@ int main(int argc, char** argv) {
         { "snap confine condiviso", test_snap_shared_boundary },
         { "snap parziale e linee lontane", test_snap_partial_and_far },
         { "snap angolo tra due linee e buco", test_snap_two_lines_corner_and_hole },
+        { "snap griglia con linee passanti", test_snap_grid_lines_through_corners },
         { "comando snap end-to-end", test_snap_command_end_to_end },
     };
     for (const auto& t : tests) {

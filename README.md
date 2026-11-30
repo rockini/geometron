@@ -32,37 +32,34 @@ data/sample/               dati di esempio (particelle + linee di confine)
 ## Compilazione con Visual Studio 2022
 
 Servono il workload *Sviluppo di applicazioni desktop con C++* e GEOS ≥ 3.11 (vengono usate
-`GEOSCoordSeq_copyFromBuffer_r`, `GEOSGeom_createRectangle_r`, `GEOSPreparedDistanceWithin_r`).
-GEOS si può collegare in due modi.
+`GEOSCoordSeq_copyFromBuffer_r` e `GEOSGeom_createRectangle_r`).
 
-### A) vcpkg (default, consigliato)
+### GEOS in `z:\libs\GEOS` (default)
 
-`vcpkg.json` dichiara la dipendenza `geos`. Alla prima build Visual Studio la scarica e la
-compila in `vcpkg_installed/`, imposta include e librerie e copia le DLL accanto all'eseguibile.
+Nei tre progetti, sia in Debug sia in Release, sono già impostati:
 
-1. Una sola volta, da un *Developer PowerShell for VS 2022* (vcpkg è incluso in VS 2022 17.6+,
-   oppure si può usare un clone di https://github.com/microsoft/vcpkg):
-   ```
-   vcpkg integrate install
-   ```
-2. Aprire `geometron.sln`, scegliere `Release | x64` e compilare (*Compila soluzione*).
-   La prima build richiede qualche minuto perché compila GEOS.
+| impostazione | valore |
+|---|---|
+| C/C++ › Generale › Directory di inclusione aggiuntive | `z:\libs\GEOS\include` |
+| Linker › Generale › Directory librerie aggiuntive | `z:\libs\GEOS\lib` |
+| Linker › Input › Dipendenze aggiuntive | `geos_c.lib` |
 
-Gli eseguibili finiscono in `bin\x64\<Configurazione>\`.
+Basta aprire `geometron.sln`, scegliere `Release | x64` e compilare. Gli eseguibili finiscono in
+`bin\x64\<Configurazione>\`. A runtime serve `geos_c.dll` (e `geos.dll`): se esiste
+`z:\libs\GEOS\bin`, le DLL vengono copiate accanto all'eseguibile dopo la build, altrimenti
+devono essere nel `PATH`.
 
-### B) GEOS già installata (es. OSGeo4W)
+### In alternativa: vcpkg
 
-Impostare la variabile d'ambiente `GEOS_ROOT` sulla cartella che contiene
-`include\geos_c.h`, `lib\geos_c.lib` e `bin\geos_c.dll` (per esempio `C:\OSGeo4W`), poi
-riavviare Visual Studio. Con `GEOS_ROOT` definita vcpkg viene disattivato e le DLL di
-`GEOS_ROOT\bin` vengono copiate nella cartella di output dopo la build. La stessa cosa si fa
-da riga di comando:
+`vcpkg.json` dichiara la dipendenza `geos`. Dopo `vcpkg integrate install` (una volta sola) si
+compila con:
 
 ```
-msbuild geometron.sln /p:Configuration=Release /p:Platform=x64 /p:GEOS_ROOT=C:\OSGeo4W
+msbuild geometron.sln /p:Configuration=Release /p:Platform=x64 /p:GeometronUseVcpkg=true
 ```
 
-Le impostazioni comuni (C++17, OpenMP, `/utf-8`, GEOS) sono in `vs/common.props`.
+Visual Studio scarica e compila GEOS in `vcpkg_installed/` e copia le DLL accanto all'eseguibile.
+Le impostazioni comuni (C++17, OpenMP, `/utf-8`, vcpkg) sono in `vs/common.props`.
 
 ### Linux / macOS (CMake)
 
@@ -86,7 +83,7 @@ comandi:
 
 opzioni globali (in qualunque posizione):
   -j, --threads N   numero di thread OpenMP (default: tutti i core)
-  -v, --verbose     output dettagliato
+  -v, --verbose     output dettagliato e avanzamento delle fasi (lettura, snap, scrittura)
   -q, --quiet       nessun output se non gli errori
 ```
 
@@ -123,25 +120,47 @@ geometron info --check-valid parcels_snapped.shp
 i confini corretti. Dopo lo snap le particelle formano una copertura perfetta (l'unione è un solo
 poligono di area 300×200).
 
+Con `-v` il comando mostra l'avanzamento di ogni fase (una riga aggiornata ogni secondo sulla
+console, ogni 10 secondi se l'output è rediretto su file) con il tempo stimato rimanente:
+
+```
+[lettura linee] 298/298 (100.0%) 0.0 s
+[lettura poligoni] 22500/22500 (100.0%) 0.1 s
+[indice linee] 298 linee, 2235298 vertici, 0.05 s
+[snap] 12034/22500 (53.5%) 0.8 s, circa 1 s rimanenti
+```
+
 #### Come funziona
 
-Per ogni anello (esterno o buco) e per ogni linea candidata (trovata con un `GEOSSTRtree` sull'envelope
-del poligono allargato della tolleranza):
+Per ogni anello (esterno o buco):
 
-1. si marcano i vertici della linea entro tolleranza dall'anello (`GEOSPreparedDistanceWithin_r`)
-   e si controlla, campionandoli, che anche i segmenti tra loro restino entro tolleranza;
-2. ogni sequenza massimale di vertici e segmenti vicini (*run*) è un tratto da applicare;
-3. gli estremi del run vengono proiettati sull'anello e individuano due archi possibili. Si sceglie
+1. si cercano i pezzi di linea vicini con un indice spaziale. Le linee sono divise in pezzi di
+   32 segmenti, quindi una linea lunga che attraversa tutto il dataset viene esaminata solo
+   vicino al poligono;
+2. si marcano i vertici della linea entro tolleranza dall'anello e si controlla, campionandoli,
+   che anche i segmenti tra loro restino entro tolleranza. Le distanze si calcolano con un indice
+   dei segmenti dell'anello, in O(log n) per query;
+3. ogni sequenza massimale di vertici e segmenti vicini (*run*) è un tratto da applicare.
+   Alle estremità si tolgono i vertici che "sforano" oltre un angolo del poligono (linea che
+   prosegue verso il poligono vicino);
+4. gli estremi del run vengono proiettati sull'anello e individuano due archi possibili. Si sceglie
    quello i cui vertici sono tutti entro tolleranza dal run e la cui lunghezza è più vicina a quella del run;
-4. i vertici dell'arco vengono sostituiti dai vertici del run, nel verso dell'anello. I vertici
+5. i vertici dell'arco vengono sostituiti dai vertici del run, nel verso dell'anello. I vertici
    adiacenti agli estremi ed entro tolleranza vengono assorbiti, per non lasciare "dentini";
-5. i vertici inseriti sono *bloccati*: un'altra linea non può rimuoverli, quindi più linee consecutive
-   lungo lo stesso bordo vengono applicate tutte;
-6. una linea chiusa che ricalca un intero anello lo sostituisce completamente.
+6. i vertici inseriti sono *bloccati*: un'altra linea non può rimuoverli, quindi più linee consecutive
+   lungo lo stesso bordo vengono applicate tutte. Fanno eccezione i vertici vicini al nodo in cui
+   le due linee si incontrano;
+7. una linea chiusa che ricalca un intero anello lo sostituisce completamente.
 
 I poligoni sono elaborati in parallelo (`#pragma omp parallel for`). Ogni thread crea il proprio
-`GEOSContextHandle_t`, il proprio `STRtree` e le proprie geometrie preparate. Il risultato è
-deterministico e non dipende dal numero di thread. Il comando stampa le statistiche
+`GEOSContextHandle_t`. L'indice delle linee è uno solo, costruito una volta e condiviso in sola
+lettura (`src/algo/box_tree.h`, R-tree statico STR). Non si usa l'`STRtree` di GEOS perché si
+costruisce in modo pigro alla prima query e non garantisce query concorrenti. Il risultato è
+deterministico e non dipende dal numero di thread.
+
+Prestazioni indicative (4 thread, griglia di poligoni con lati da 200 vertici e linee da 7.500
+vertici che attraversano tutto il dataset): 22.500 poligoni (74 MB di .shp) in circa 1,9 s in
+totale, contro i 79 s della prima versione, con risultato identico. Il comando stampa le statistiche
 (anelli modificati, tratti sostituiti, tratti scartati perché ambigui).
 
 #### Limiti noti
@@ -200,7 +219,8 @@ geometrie GEOS. Rispetto all'originale:
 `geometron_tests` (anche come progetto nella soluzione) verifica: roundtrip dbf; roundtrip shp di
 poligoni con buchi, multipoligoni, linee Z e PointZ; lettura senza `.shx`; snap su un lato, su un
 confine condiviso tra due poligoni (copertura senza buchi o sovrapposizioni), snap parziale, due
-linee che si incontrano in un angolo, buco agganciato a una linea chiusa; comando `snap` end-to-end
+linee che si incontrano in un angolo, buco agganciato a una linea chiusa, griglia di poligoni con
+linee che proseguono oltre gli angoli; comando `snap` end-to-end
 con conservazione degli attributi.
 
 `geometron_tests --write-samples DIR` rigenera i dati di `data/sample`.

@@ -356,7 +356,7 @@ void geos_to_record(GEOSContextHandle_t ctx, const GEOSGeometry* g, ShapeType ty
 
 // -------------------------------------------------------------- load/save
 
-Layer load_shapefile(GEOSContextHandle_t ctx, const std::string& shp_path) {
+Layer load_shapefile(GEOSContextHandle_t ctx, const std::string& shp_path, const ProgressFn& progress) {
     Layer layer(ctx);
     ShpReader reader;
     reader.open(shp_path);
@@ -377,6 +377,7 @@ Layer load_shapefile(GEOSContextHandle_t ctx, const std::string& shp_path) {
         GEOSGeometry* g = record_to_geos(ctx, rec, &w);
         layer.push_geometry(g);
         for (auto& s : w) layer.warnings.push_back("record " + std::to_string(i + 1) + ": " + s);
+        if (progress && ((i + 1) % 1024 == 0 || i + 1 == n)) progress(i + 1, n);
     }
 
     std::string dbf = find_sibling(shp_path, "dbf");
@@ -407,7 +408,7 @@ Layer load_shapefile(GEOSContextHandle_t ctx, const std::string& shp_path) {
     return layer;
 }
 
-void save_shapefile(GEOSContextHandle_t ctx, const std::string& shp_path, const Layer& layer) {
+void save_shapefile(GEOSContextHandle_t ctx, const std::string& shp_path, const Layer& layer, const ProgressFn& progress) {
     if (layer.attributes.row_count() != layer.size())
         fail("numero di righe attributi diverso dal numero di geometrie");
     const ShapeFamily fam = shape_family(layer.shape_type);
@@ -429,6 +430,7 @@ void save_shapefile(GEOSContextHandle_t ctx, const std::string& shp_path, const 
             fail("feature " + std::to_string(i + 1) + ": " + e.what());
         }
         writer.write(rec);
+        if (progress && ((i + 1) % 1024 == 0 || i + 1 == layer.size())) progress(i + 1, layer.size());
     }
     writer.close();
 

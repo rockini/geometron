@@ -80,6 +80,9 @@
     <ClInclude Include="..\src\io\shapefile_layer.h">
       <Filter>io</Filter>
     </ClInclude>
+    <ClInclude Include="..\src\algo\box_tree.h">
+      <Filter>algo</Filter>
+    </ClInclude>
     <ClInclude Include="..\src\algo\line_snapper.h">
       <Filter>algo</Filter>
     </ClInclude>
