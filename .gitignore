@@ -1,0 +1,24 @@
+# Visual Studio
+.vs/
+*.user
+*.suo
+*.VC.db
+*.VC.opendb
+*.ipch
+bin/
+obj/
+x64/
+Debug/
+Release/
+
+# vcpkg (modalita' manifest)
+vcpkg_installed/
+
+# CMake
+build/
+out/
+CMakeSettings.json
+CMakeUserPresets.json
+
+# output di prova
+*_snapped.*
