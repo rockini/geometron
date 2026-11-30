@@ -1,0 +1,13 @@
+{
+  "$schema": "https://raw.githubusercontent.com/microsoft/vcpkg-tool/main/docs/vcpkg.schema.json",
+  "name": "geometron",
+  "version-string": "0.1.0",
+  "description": "Tool a riga di comando per l'elaborazione geometrica di dati spaziali basato su GEOS (API C)",
+  "dependencies": [
+    {
+      "name": "geos",
+      "version>=": "3.11.0"
+    }
+  ],
+  "builtin-baseline": "ba33ef1a2fb3c6519e819cd767bb8fd1677f1323"
+}

@@ -1,0 +1,96 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup>
+    <Filter Include="algo">
+      <UniqueIdentifier>{681FFA4F-7B3C-568C-81DB-433D32BD2A48}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="commands">
+      <UniqueIdentifier>{68C78339-88B7-55AA-A860-4E6449B7193B}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="core">
+      <UniqueIdentifier>{29377438-6635-5F4E-A656-3AC34B4BC349}</UniqueIdentifier>
+    </Filter>
+    <Filter Include="io">
+      <UniqueIdentifier>{6277F02D-0EFB-5D84-88AF-278B2D5C16E1}</UniqueIdentifier>
+    </Filter>
+  </ItemGroup>
+  <ItemGroup>
+    <ClCompile Include="..\src\core\args.cpp">
+      <Filter>core</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\core\command.cpp">
+      <Filter>core</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\core\geos_context.cpp">
+      <Filter>core</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\io\file_util.cpp">
+      <Filter>io</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\io\shp_file.cpp">
+      <Filter>io</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\io\dbf_file.cpp">
+      <Filter>io</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\io\shapefile_layer.cpp">
+      <Filter>io</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\algo\line_snapper.cpp">
+      <Filter>algo</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\commands\common.cpp">
+      <Filter>commands</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\commands\info_command.cpp">
+      <Filter>commands</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\commands\snap_command.cpp">
+      <Filter>commands</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\commands\builtin_commands.cpp">
+      <Filter>commands</Filter>
+    </ClCompile>
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="..\src\core\args.h">
+      <Filter>core</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\core\command.h">
+      <Filter>core</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\core\geos_context.h">
+      <Filter>core</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\core\version.h">
+      <Filter>core</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\io\byte_order.h">
+      <Filter>io</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\io\file_util.h">
+      <Filter>io</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\io\shp_file.h">
+      <Filter>io</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\io\dbf_file.h">
+      <Filter>io</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\io\shapefile_layer.h">
+      <Filter>io</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\algo\line_snapper.h">
+      <Filter>algo</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\commands\common.h">
+      <Filter>commands</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\commands\info_command.h">
+      <Filter>commands</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\commands\snap_command.h">
+      <Filter>commands</Filter>
+    </ClInclude>
+  </ItemGroup>
+</Project>
