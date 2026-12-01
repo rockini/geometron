@@ -1,0 +1,81 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Impostazioni comuni a tutti i progetti della soluzione geometron.
+
+  GEOS (solo API C, libreria geos_c):
+  i percorsi sono impostati direttamente nei progetti (Debug e Release):
+    C/C++  > Generale > Directory di inclusione aggiuntive : z:\libs\GEOS\include
+    Linker > Generale > Directory librerie aggiuntive      : z:\libs\GEOS\lib
+    Linker > Input    > Dipendenze aggiuntive              : geos_c.lib
+  Se esiste z:\libs\GEOS\bin, le DLL di GEOS vengono copiate accanto all'eseguibile
+  (vedi app.targets). La cartella si puo' cambiare con la proprieta' GeosRoot.
+
+  Esri File Geodatabase API (opzionale, per leggere/scrivere .gdb):
+  si scarica da https://github.com/Esri/file-geodatabase-api (build Visual Studio 2022)
+  e si estrae in z:\libs\FileGDB_API (cartelle include, lib64, bin64). Se esiste
+  z:\libs\FileGDB_API\include\FileGDBAPI.h il supporto viene attivato da solo
+  (GEOMETRON_WITH_FILEGDB, FileGDBAPI.lib / FileGDBAPID.lib, copia delle DLL).
+  La cartella si cambia con la proprieta' FileGdbRoot; /p:GeometronWithFileGdb=false lo disattiva.
+
+  In alternativa si puo' usare vcpkg (vcpkg.json nella radice) compilando con
+  /p:GeometronUseVcpkg=true : in quel caso include e librerie arrivano da vcpkg.
+-->
+<Project ToolsVersion="4.0" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+
+  <PropertyGroup>
+    <GeosRoot Condition="'$(GeosRoot)' == ''">z:\libs\GEOS</GeosRoot>
+    <GeometronUseVcpkg Condition="'$(GeometronUseVcpkg)' == ''">false</GeometronUseVcpkg>
+    <FileGdbRoot Condition="'$(FileGdbRoot)' == ''">z:\libs\FileGDB_API</FileGdbRoot>
+    <GeometronWithFileGdb Condition="'$(GeometronWithFileGdb)' == '' And Exists('$(FileGdbRoot)\include\FileGDBAPI.h')">true</GeometronWithFileGdb>
+    <GeometronWithFileGdb Condition="'$(GeometronWithFileGdb)' == ''">false</GeometronWithFileGdb>
+    <FileGdbLib Condition="'$(Configuration)' == 'Debug'">FileGDBAPID</FileGdbLib>
+    <FileGdbLib Condition="'$(Configuration)' != 'Debug'">FileGDBAPI</FileGdbLib>
+  </PropertyGroup>
+
+  <PropertyGroup Label="Vcpkg" Condition="'$(GeometronUseVcpkg)' == 'true'">
+    <VcpkgEnabled>true</VcpkgEnabled>
+    <VcpkgEnableManifest>true</VcpkgEnableManifest>
+    <VcpkgManifestRoot>$(MSBuildThisFileDirectory)..\</VcpkgManifestRoot>
+    <VcpkgInstalledDir>$(MSBuildThisFileDirectory)..\vcpkg_installed\</VcpkgInstalledDir>
+  </PropertyGroup>
+  <PropertyGroup Label="Vcpkg" Condition="'$(GeometronUseVcpkg)' != 'true'">
+    <VcpkgEnabled>false</VcpkgEnabled>
+    <VcpkgEnableManifest>false</VcpkgEnableManifest>
+  </PropertyGroup>
+
+  <PropertyGroup>
+    <OutDir>$(MSBuildThisFileDirectory)..\bin\$(Platform)\$(Configuration)\</OutDir>
+    <IntDir>$(MSBuildThisFileDirectory)..\obj\$(ProjectName)\$(Platform)\$(Configuration)\</IntDir>
+  </PropertyGroup>
+
+  <ItemDefinitionGroup>
+    <ClCompile>
+      <LanguageStandard>stdcpp17</LanguageStandard>
+      <OpenMPSupport>true</OpenMPSupport>
+      <WarningLevel>Level4</WarningLevel>
+      <SDLCheck>true</SDLCheck>
+      <ConformanceMode>true</ConformanceMode>
+      <MultiProcessorCompilation>true</MultiProcessorCompilation>
+      <AdditionalOptions>/utf-8 %(AdditionalOptions)</AdditionalOptions>
+      <!-- GEOS_USE_ONLY_R_API: espone solo le funzioni rientranti _r dell'API C -->
+      <PreprocessorDefinitions>GEOS_USE_ONLY_R_API;_CRT_SECURE_NO_WARNINGS;NOMINMAX;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(MSBuildThisFileDirectory)..\src;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <Link>
+      <SubSystem>Console</SubSystem>
+      <GenerateDebugInformation>true</GenerateDebugInformation>
+    </Link>
+  </ItemDefinitionGroup>
+
+  <ItemDefinitionGroup Condition="'$(GeometronWithFileGdb)' == 'true'">
+    <ClCompile>
+      <PreprocessorDefinitions>GEOMETRON_WITH_FILEGDB;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>$(FileGdbRoot)\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+    <Link>
+      <AdditionalLibraryDirectories>$(FileGdbRoot)\lib64;%(AdditionalLibraryDirectories)</AdditionalLibraryDirectories>
+      <AdditionalDependencies>$(FileGdbLib).lib;%(AdditionalDependencies)</AdditionalDependencies>
+    </Link>
+  </ItemDefinitionGroup>
+
+</Project>

@@ -1,0 +1,101 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Project DefaultTargets="Build" xmlns="http://schemas.microsoft.com/developer/msbuild/2003">
+  <ItemGroup Label="ProjectConfigurations">
+    <ProjectConfiguration Include="Debug|x64">
+      <Configuration>Debug</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+    <ProjectConfiguration Include="Release|x64">
+      <Configuration>Release</Configuration>
+      <Platform>x64</Platform>
+    </ProjectConfiguration>
+  </ItemGroup>
+  <PropertyGroup Label="Globals">
+    <VCProjectVersion>17.0</VCProjectVersion>
+    <Keyword>Win32Proj</Keyword>
+    <ProjectGuid>{E4E7DDA8-C034-4F81-836B-DCB2D9E04670}</ProjectGuid>
+    <RootNamespace>geometron_lib</RootNamespace>
+    <WindowsTargetPlatformVersion>10.0</WindowsTargetPlatformVersion>
+  </PropertyGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.Default.props" />
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'" Label="Configuration">
+    <ConfigurationType>StaticLibrary</ConfigurationType>
+    <UseDebugLibraries>true</UseDebugLibraries>
+    <PlatformToolset>v143</PlatformToolset>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <PropertyGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'" Label="Configuration">
+    <ConfigurationType>StaticLibrary</ConfigurationType>
+    <UseDebugLibraries>false</UseDebugLibraries>
+    <PlatformToolset>v143</PlatformToolset>
+    <WholeProgramOptimization>true</WholeProgramOptimization>
+    <CharacterSet>Unicode</CharacterSet>
+  </PropertyGroup>
+  <Import Project="common.props" />
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.props" />
+  <ImportGroup Label="ExtensionSettings">
+  </ImportGroup>
+  <ImportGroup Label="PropertySheets">
+    <Import Project="$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props" Condition="exists('$(UserRootDir)\Microsoft.Cpp.$(Platform).user.props')" Label="LocalAppDataPlatform" />
+  </ImportGroup>
+  <PropertyGroup Label="UserMacros" />
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Debug|x64'">
+    <ClCompile>
+      <PreprocessorDefinitions>_DEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>z:\libs\GEOS\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+    </ClCompile>
+  </ItemDefinitionGroup>
+  <ItemDefinitionGroup Condition="'$(Configuration)|$(Platform)'=='Release|x64'">
+    <ClCompile>
+      <PreprocessorDefinitions>NDEBUG;_CONSOLE;%(PreprocessorDefinitions)</PreprocessorDefinitions>
+      <AdditionalIncludeDirectories>z:\libs\GEOS\include;%(AdditionalIncludeDirectories)</AdditionalIncludeDirectories>
+      <FunctionLevelLinking>true</FunctionLevelLinking>
+      <IntrinsicFunctions>true</IntrinsicFunctions>
+      <Optimization>MaxSpeed</Optimization>
+    </ClCompile>
+    <Link>
+      <EnableCOMDATFolding>true</EnableCOMDATFolding>
+      <OptimizeReferences>true</OptimizeReferences>
+    </Link>
+  </ItemDefinitionGroup>
+  <ItemGroup>
+    <ClCompile Include="..\src\core\command.cpp" />
+    <ClCompile Include="..\src\core\geos_context.cpp" />
+    <ClCompile Include="..\src\io\file_util.cpp" />
+    <ClCompile Include="..\src\io\shp_file.cpp" />
+    <ClCompile Include="..\src\io\attribute_table.cpp" />
+    <ClCompile Include="..\src\io\dbf_file.cpp" />
+    <ClCompile Include="..\src\io\datasource.cpp" />
+    <ClCompile Include="..\src\io\filegdb_layer.cpp" />
+    <ClCompile Include="..\src\io\shapefile_layer.cpp" />
+    <ClCompile Include="..\src\algo\line_snapper.cpp" />
+    <ClCompile Include="..\src\algo\river_flow.cpp" />
+    <ClCompile Include="..\src\commands\common.cpp" />
+    <ClCompile Include="..\src\commands\info_command.cpp" />
+    <ClCompile Include="..\src\commands\snap_command.cpp" />
+    <ClCompile Include="..\src\commands\flow_command.cpp" />
+    <ClCompile Include="..\src\commands\builtin_commands.cpp" />
+  </ItemGroup>
+  <ItemGroup>
+    <ClInclude Include="..\src\core\command.h" />
+    <ClInclude Include="..\src\core\geos_context.h" />
+    <ClInclude Include="..\src\core\version.h" />
+    <ClInclude Include="..\src\io\byte_order.h" />
+    <ClInclude Include="..\src\io\file_util.h" />
+    <ClInclude Include="..\src\io\shp_file.h" />
+    <ClInclude Include="..\src\io\attribute_table.h" />
+    <ClInclude Include="..\src\io\dbf_file.h" />
+    <ClInclude Include="..\src\io\datasource.h" />
+    <ClInclude Include="..\src\io\shapefile_layer.h" />
+    <ClInclude Include="..\src\algo\box_tree.h" />
+    <ClInclude Include="..\src\algo\line_snapper.h" />
+    <ClInclude Include="..\src\algo\river_flow.h" />
+    <ClInclude Include="..\src\commands\common.h" />
+    <ClInclude Include="..\src\commands\info_command.h" />
+    <ClInclude Include="..\src\commands\snap_command.h" />
+    <ClInclude Include="..\src\commands\flow_command.h" />
+  </ItemGroup>
+  <Import Project="$(VCTargetsPath)\Microsoft.Cpp.targets" />
+  <ImportGroup Label="ExtensionTargets">
+  </ImportGroup>
+</Project>
