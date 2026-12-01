@@ -45,6 +45,9 @@
     <ClCompile Include="..\src\algo\line_snapper.cpp">
       <Filter>algo</Filter>
     </ClCompile>
+    <ClCompile Include="..\src\algo\river_flow.cpp">
+      <Filter>algo</Filter>
+    </ClCompile>
     <ClCompile Include="..\src\commands\common.cpp">
       <Filter>commands</Filter>
     </ClCompile>
@@ -52,6 +55,9 @@
       <Filter>commands</Filter>
     </ClCompile>
     <ClCompile Include="..\src\commands\snap_command.cpp">
+      <Filter>commands</Filter>
+    </ClCompile>
+    <ClCompile Include="..\src\commands\flow_command.cpp">
       <Filter>commands</Filter>
     </ClCompile>
     <ClCompile Include="..\src\commands\builtin_commands.cpp">
@@ -95,6 +101,9 @@
     <ClInclude Include="..\src\algo\line_snapper.h">
       <Filter>algo</Filter>
     </ClInclude>
+    <ClInclude Include="..\src\algo\river_flow.h">
+      <Filter>algo</Filter>
+    </ClInclude>
     <ClInclude Include="..\src\commands\common.h">
       <Filter>commands</Filter>
     </ClInclude>
@@ -102,6 +111,9 @@
       <Filter>commands</Filter>
     </ClInclude>
     <ClInclude Include="..\src\commands\snap_command.h">
+      <Filter>commands</Filter>
+    </ClInclude>
+    <ClInclude Include="..\src\commands\flow_command.h">
       <Filter>commands</Filter>
     </ClInclude>
   </ItemGroup>

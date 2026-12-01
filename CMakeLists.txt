@@ -40,9 +40,11 @@ add_library(geometron_lib STATIC
   src/io/datasource.cpp
   src/io/filegdb_layer.cpp
   src/algo/line_snapper.cpp
+  src/algo/river_flow.cpp
   src/commands/common.cpp
   src/commands/info_command.cpp
   src/commands/snap_command.cpp
+  src/commands/flow_command.cpp
   src/commands/builtin_commands.cpp
 )
 target_include_directories(geometron_lib PUBLIC src)

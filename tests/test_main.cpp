@@ -4,7 +4,9 @@
 //   geometron_tests --write-samples DIR  genera i dati di esempio in DIR
 
 #include "algo/line_snapper.h"
+#include "algo/river_flow.h"
 #include "commands/common.h"
+#include "commands/flow_command.h"
 #include "commands/info_command.h"
 #include "commands/snap_command.h"
 #include "core/geos_context.h"
@@ -568,6 +570,102 @@ static void test_layer_paths_and_params() {
     CHECK(iv.get("input") == "dati.shp" && iv.get_flag("check-valid"));
 }
 
+
+static algo::SnapLine mkline(std::initializer_list<std::pair<double, double>> pts, size_t feature) {
+    algo::SnapLine l;
+    for (auto& p : pts) l.pts.push_back(Coord{ p.first, p.second, 0 });
+    l.feature = feature;
+    return l;
+}
+
+static void test_flow_accumulation() {
+    // D -> nodo (50,60) -> biforca in E e F; E e F confluiscono in G con H, poi I
+    std::vector<algo::SnapLine> lines = {
+        mkline({ { 50, 100 }, { 50, 60 } }, 0),                 // D
+        mkline({ { 50, 60 }, { 20, 40 }, { 50, 20 } }, 1),      // E
+        mkline({ { 50, 60 }, { 80, 40 }, { 50, 20 } }, 2),      // F
+        mkline({ { 0, 20 }, { 50, 20 } }, 3),                   // H
+        mkline({ { 50, 20 }, { 50, 0 } }, 4),                   // I
+    };
+    std::vector<double> local = { 10, 1, 2, 5, 3 };
+    algo::FlowResult fr = algo::accumulate_flow(lines, local, 0);
+    CHECK(fr.flow[0] == 10);
+    CHECK(fr.flow[1] == 1 + 5);         // meta' del flusso di D
+    CHECK(fr.flow[2] == 2 + 5);
+    CHECK(fr.flow[3] == 5);
+    CHECK(fr.flow[4] == 3 + 6 + 7 + 5);
+    CHECK(fr.sources == 2 && fr.outlets == 1 && fr.bifurcations == 1 && fr.confluences == 1 && fr.cyclic_edges == 0);
+
+    // Estremi quasi coincidenti: uniti solo con la tolleranza dei nodi
+    std::vector<algo::SnapLine> gap = { mkline({ { 0, 0 }, { 10, 0 } }, 0), mkline({ { 10.001, 0 }, { 20, 0 } }, 1) };
+    std::vector<double> one = { 1, 1 };
+    CHECK(algo::accumulate_flow(gap, one, 0).flow[1] == 1);
+    CHECK(algo::accumulate_flow(gap, one, 0.01).flow[1] == 2);
+
+    // Ciclo: segnalato, nessun blocco
+    std::vector<algo::SnapLine> cyc = { mkline({ { 0, 0 }, { 10, 0 } }, 0), mkline({ { 10, 0 }, { 0, 0 } }, 1) };
+    algo::FlowResult fc = algo::accumulate_flow(cyc, one, 0);
+    CHECK(fc.cyclic_edges > 0);
+    CHECK(fc.flow[0] > 0 && fc.flow[1] > 0);
+}
+
+static void test_flow_command() {
+    GeosContext ctx;
+    const std::string dir = tmp_dir();
+    io::Layer area(ctx);
+    area.shape_type = io::ShapeType::Polygon;
+    area.add_feature(wkt(ctx, "POLYGON ((0 0, 100 0, 100 100, 0 100, 0 0))"));
+    io::save_shapefile(ctx, dir + "geometron_area.shp", area);
+
+    // Due affluenti simmetrici confluiscono nel tratto C, che esce dall'area
+    io::Layer rivers(ctx);
+    rivers.shape_type = io::ShapeType::PolyLine;
+    rivers.attributes.add_field(fdef("NOME", io::FieldType::String, 10));
+    const char* names[] = { "A", "B", "C" };
+    const char* lw[] = { "LINESTRING (20 90, 50 50)", "LINESTRING (80 90, 50 50)", "LINESTRING (50 50, 50 -10)" };
+    for (int i = 0; i < 3; ++i) {
+        size_t r = rivers.add_feature(wkt(ctx, lw[i]));
+        rivers.attributes.set(r, 0, io::Value::text(names[i]));
+    }
+    io::save_shapefile(ctx, dir + "geometron_rivers.shp", rivers);
+
+    FlowCommand cmd;
+    GlobalOptions g;
+    g.quiet = true;
+    g.overwrite = true;
+    ConsoleRunContext rc(g);
+    ParamValues pv = cmd.parse_args({ "-a", dir + "geometron_area.shp", "-r", dir + "geometron_rivers.shp",
+                                      "-s", "0.5", "-o", dir + "geometron_flow.shp", "-c", dir + "geometron_cells.shp" });
+    CHECK(cmd.execute(pv, rc) == 0);
+
+    io::Layer out = io::load_shapefile(ctx, dir + "geometron_flow.shp");
+    CHECK(out.size() == 3);
+    const int fi = out.attributes.field_index("FLUSSO"), ai = out.attributes.field_index("AREA_LOC");
+    CHECK(fi >= 0 && ai >= 0);
+    if (fi < 0 || ai < 0) return;
+    double a[3], f[3];
+    for (size_t i = 0; i < 3; ++i) {
+        a[i] = out.attributes.get(i, static_cast<size_t>(ai)).as_real();
+        f[i] = out.attributes.get(i, static_cast<size_t>(fi)).as_real();
+        CHECK(out.attributes.get(i, 0).as_text() == names[i]);      // attributi originali preservati
+    }
+    CHECK(std::fabs(a[0] + a[1] + a[2] - 10000.0) < 1e-3);        // tutta l'area e' assegnata
+    CHECK(std::fabs(a[0] - a[1]) < 0.01 * a[0]);                    // simmetria
+    CHECK(f[0] == a[0] && f[1] == a[1]);                           // sorgenti
+    CHECK(std::fabs(f[2] - 10000.0) < 1e-3);                       // il tratto finale raccoglie tutto
+
+    io::Layer cells = io::load_shapefile(ctx, dir + "geometron_cells.shp");
+    CHECK(cells.size() == 3);
+    double sum = 0;
+    for (size_t i = 0; i < cells.size(); ++i) {
+        double x = 0;
+        GEOSArea_r(ctx, cells.geometry(i), &x);
+        sum += x;
+        CHECK(GEOSisValid_r(ctx, cells.geometry(i)) == 1);
+    }
+    CHECK(std::fabs(sum - 10000.0) < 1e-3);
+}
+
 #ifdef GEOMETRON_WITH_FILEGDB
 static void remove_tree(const std::string& dir) {
     std::error_code ec;
@@ -682,6 +780,8 @@ int main(int argc, char** argv) {
         { "snap griglia con linee passanti", test_snap_grid_lines_through_corners },
         { "comando snap end-to-end", test_snap_command_end_to_end },
         { "percorsi layer e parametri comandi", test_layer_paths_and_params },
+        { "flusso: accumulo sul grafo", test_flow_accumulation },
+        { "flusso: comando con bacini di Voronoi", test_flow_command },
 #ifdef GEOMETRON_WITH_FILEGDB
         { "file geodatabase", test_filegdb_roundtrip },
 #endif

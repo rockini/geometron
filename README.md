@@ -28,8 +28,9 @@ src/core/                  contesto GEOS, architettura comandi (parametri descri
 src/io/                    attribute_table (attributi generici), shp_file (shp/shx), dbf_file (dbf),
                            shapefile_layer (conversione <-> GEOS), filegdb_layer (FileGDB),
                            datasource (scelta del formato dal percorso)
-src/algo/                  algoritmi geometrici (line_snapper: snap del bordo dei poligoni su linee)
-src/commands/              comandi del tool (info, snap), registro dei comandi, RunContext console
+src/algo/                  algoritmi geometrici (line_snapper: snap del bordo dei poligoni su linee;
+                           river_flow: bacini di Voronoi e flusso su un grafo di fiumi)
+src/commands/              comandi del tool (info, snap, flow), registro dei comandi, RunContext console
 src/app/main.cpp           entry point console
 src/gui/main_gui.cpp       interfaccia grafica Win32
 tests/test_main.cpp        test automatici e generatore dei dati di esempio
@@ -128,6 +129,7 @@ geometron [opzioni globali] <comando> [parametri]
 comandi:
   info       mostra informazioni su un layer (shapefile o FileGDB)
   snap       aggancia il bordo dei poligoni ai vertici di linee vicine
+  flow       bacini locali (Voronoi) e flusso accumulato di un grafo di fiumi
   help       help generale o di un comando (geometron help snap)
   version    versione di geometron e di GEOS
 
@@ -240,6 +242,43 @@ totale, contro i 79 s della prima versione, con risultato identico. Il comando s
   entro tolleranza (non si inseriscono punti di intersezione).
 * Le M vengono ignorate. Le Z vengono mantenute. I vertici inseriti da una linea 2D in un poligono Z hanno z = 0.
 
+### `flow`
+
+```
+geometron flow --area regione.shp --rivers fiumi.shp --output fiumi_flusso.shp [--cells bacini.shp]
+```
+
+| opzione | descrizione |
+|---|---|
+| `-a, --area LAYER` | area di studio (es. la regione); più poligoni vengono uniti |
+| `-r, --rivers LAYER` | grafo dei fiumi: linee semplici orientate nel senso di scorrimento (dal primo all'ultimo vertice) |
+| `-o, --output LAYER` | i fiumi con due campi in più: area del bacino locale e flusso accumulato |
+| `-c, --cells LAYER` | (facoltativo) il bacino locale di ogni linea come poligono, per controllo |
+| `-f, --field NOME` | campo del flusso (default `FLUSSO`) |
+| `--area-field NOME` | campo dell'area locale (default `AREA_LOC`, vuoto = non scriverlo) |
+| `-s, --step DIST` | passo di campionamento delle linee (default 0 = automatico, circa 200.000 punti) |
+| `--node-tolerance DIST` | estremi più vicini di così sono lo stesso nodo (default 0 = solo coincidenti) |
+
+Come funziona:
+
+1. **Bacino locale** (terreno piatto): ogni tratto di fiume riceve la parte dell'area di studio
+   più vicina a lui che a qualunque altro tratto, cioè la sua cella nel diagramma di Voronoi dei
+   segmenti. Il Voronoi dei segmenti viene approssimato campionando le linee a passo costante
+   (punti sempre interni alle linee, così le giunzioni non vengono duplicate), calcolando il
+   Voronoi dei punti con GEOS (`GEOSVoronoiDiagram_r`), ritagliando le celle sull'area (in
+   parallelo) e sommando le aree delle celle di ogni linea. Le aree locali coprono tutta l'area
+   di studio; più il passo è piccolo rispetto alla distanza tra i fiumi, più il risultato si
+   avvicina al Voronoi esatto dei segmenti.
+2. **Flusso**: i nodi sono gli estremi delle linee. In ordine da monte a valle,
+   `flusso = area locale + afflusso del nodo iniziale / numero di rami uscenti`; l'afflusso di
+   un nodo è la somma dei flussi dei rami che vi arrivano. A una biforcazione il flusso si
+   divide quindi in parti uguali; alla foce il flusso è l'area di tutto il bacino a monte.
+   I cicli (versi incoerenti) vengono segnalati e chiusi con l'afflusso disponibile.
+
+Le multilinee vengono trattate come archi separati: la feature riceve la somma delle aree e il
+flusso massimo delle sue parti. Le aree sono nelle unità del layer al quadrato. Prova su un
+reticolo sintetico di 90.000 tratti con un'area da 20.000 vertici: circa 2,7 s.
+
 ### `info`
 
 ```
@@ -317,7 +356,8 @@ geometrie GEOS. Rispetto all'originale:
 poligoni con buchi, multipoligoni, linee Z e PointZ; lettura senza `.shx`; snap su un lato, su un
 confine condiviso tra due poligoni (copertura senza buchi o sovrapposizioni), snap parziale, due
 linee che si incontrano in un angolo, buco agganciato a una linea chiusa, griglia di poligoni con
-linee che proseguono oltre gli angoli; comando `snap` end-to-end
+linee che proseguono oltre gli angoli; flusso (biforcazioni equidivise, confluenze, tolleranza
+dei nodi, cicli) e comando `flow` (area tutta assegnata, simmetria, bacini validi); comando `snap` end-to-end
 con conservazione degli attributi e rifiuto di sovrascrivere senza `-y`; percorsi dei layer e
 parametri dei comandi (obbligatori, numeri, scelte, argomento posizionale). Se compilato con la
 FileGDB API: scrittura/lettura di una tabella `.gdb` (multipoligoni con buchi, geometrie nulle,
